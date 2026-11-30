@@ -875,6 +875,19 @@ E1b 的 `_rec_sample` 原来用 `align[p] = src_start + si + d` 直接拿字符�
 - `train` 会检查样本最大长度，超过 `cfg.ctx` 时打印 `[warn]`，避免重建了长样本
   却被 `_dialogue_batch` 静默截回 192。
 
+### 21.8 两个内存/一致性防线
+
+1. **分词器采样与语料体量解耦**：`BpeTrainer` 的 `train_from_iterator` 会把整句当
+   "词"计数，中文长句 + 几亿字会 OOM（Linux 上表现为 `已杀死`）。新增
+   `prep --bpe-chars`（默认 5 千万字），5 千万字足够训 32k 词表，且与
+   `--max-chars` 互不影响。`build_corpus` 改为逐块转 uint16 再拼接，峰值从
+   "int32 两份"降到"uint16 一份"。
+2. **缓存与词表指纹**：`prep` 在每个 `dialogues*.pt` 旁写 `.meta.json`
+   （`vocab`/`kind`/`ctx`/`n`），`train` 加载时校验；换词表却没重建缓存会直接
+   `ValueError`，而不是静默用错位的 token id 训几小时（曾导致 `lm_dlg` 卡在 2.1、
+   chat 输出全是乱码）。
+
+
 
 
 

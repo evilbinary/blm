@@ -93,7 +93,8 @@ id 0–5（`<pad> <unk> <bos> <eos> <u> <a>`），其余 token 从 6 开始。
 python -m blm.run prep --corpus-only --bpe 32000
 
 # 用 BPE + ctx512 + 全量对话重建全部数据（vocab.json 会带 "kind": "bpe"）
-python -m blm.run prep --bpe 32000 --ctx 512 --max-dialogues 0 --max-chars 490000000
+python -m blm.run prep --bpe 32000 --bpe-chars 50000000 --ctx 512 \
+    --max-dialogues 0 --max-chars 490000000
 python -m blm.run prep --dialogues-only --memory --ctx 512 --max-dialogues 0
 python -m blm.run prep --dialogues-only --reconstruct --ctx 512 --max-dialogues 0
 
@@ -133,8 +134,9 @@ mkdir -p $E7_ARTIFACTS
 
 ```bash
 # 1.1 词表(32k BPE) + corpus.npy + dialogues.pt
-nohup python -m blm.run prep --bpe 32000 --ctx 512 --max-dialogues 0 \
-    --max-chars 600000000 > $E7_ARTIFACTS/prep.log 2>&1 &
+nohup python -m blm.run prep --bpe 32000 --bpe-chars 50000000 \
+    --ctx 512 --max-dialogues 0 --max-chars 600000000 \
+    > $E7_ARTIFACTS/prep.log 2>&1 &
 
 # 1.2 检索记忆样本
 python -m blm.run prep --dialogues-only --memory --ctx 512 --max-dialogues 0
@@ -227,6 +229,10 @@ python -m blm.run eval --memory --n-mem 6 --temp 0.5   # 看"库内逐字命中 
 
 ### 踩过的坑
 
+- **BPE 转头直接 OOM**：`train_from_iterator` 会把整句当"词"计数，中文长句 +
+  几亿字会吃掉全部内存（现象是 `已杀死`）。分词器只用 `--bpe-chars`（默认 5千万字）
+  采样，与 `--max-chars`（语料体量）解耦；`build_corpus` 也已改成逐块 uint16，
+  峰值从"两倍 int32"降到"一份 uint16"。
 - **词表与对话缓存错位**：换 `--bpe` 时只重建了 `corpus.npy`，`dialogues*.pt`
   还是字符级 id，模型学到的是"任意 id 串映射"，`lm_dlg` 卡在 2.1 且 chat 全是乱码。
   换词表必须三步全重建；现在有 `.meta.json` 指纹校验兜底。
