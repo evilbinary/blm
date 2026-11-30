@@ -150,6 +150,7 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             print(f"    (检索: {ret if ret else '无命中'})")
         history += [U, *vocab.encode(line), A]
         new: list[int] = []
+        printed = 0
         conf = 0.0
         t0 = time.perf_counter()
         t_first = 0.0
@@ -165,9 +166,14 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             if not new:
                 t_first = time.perf_counter() - t0
             new.append(tok)
-            s = vocab.decode([tok])
-            if s:
-                print(s, end="", flush=True)
+            # BPE 单 token 可能是半个 UTF-8 字符：整体解码再去掉末尾未完成的
+            # 替换符，只打印新增部分，避免出现 �
+            text = vocab.decode(new)
+            if text.endswith("\ufffd"):
+                text = text[:-1]
+            if len(text) > printed:
+                print(text[printed:], end="", flush=True)
+                printed = len(text)
         dt = time.perf_counter() - t0
         print()
         history += new + [EOS]

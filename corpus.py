@@ -327,7 +327,7 @@ def load_sft(path: str, max_dialogues: int = MYQA_MAX,
 
 
 def load_conversations(path: str | None = None,
-                       **_kw) -> list[list[tuple[str, str]]]:
+                       **kw) -> list[list[tuple[str, str]]]:
     """对话数据源：自动识别 my.jsonl（question/answer）与 SFT（conversations）。"""
     path = path or MYQA_SRC
     if os.path.exists(path) and _is_sft(path):
