@@ -48,6 +48,8 @@ def main() -> None:
                     help="记忆交错：每 N 层读一次记忆（0=只在最后读一次）")
     pt.add_argument("--mix-share", action="store_true",
                     help="多层共享同一次记忆读出（只读一次，后续复用）")
+    pt.add_argument("--corpus-ratio", type=float, default=0.5,
+                    help="joint 批里语料占比（默认 0.5；压语料模板可设 0.25）")
     pt.add_argument("--resume", action="store_true")
     pt.add_argument("--save-every", type=int, default=200)
     pt.add_argument("--memory", action="store_true",
@@ -93,7 +95,8 @@ def main() -> None:
             shape["mix_share"] = True
         trainer.train(a.stage, a.steps, a.bs, a.lr, a.small, a.resume,
                       save_every=a.save_every, big=a.big, memory=a.memory,
-                      reconstruct=a.reconstruct, shape=shape)
+                      reconstruct=a.reconstruct, shape=shape,
+                      corpus_ratio=a.corpus_ratio)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory)

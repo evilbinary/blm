@@ -192,6 +192,10 @@ python -m blm.run train --stage joint \
     --d 512 --n-layer 8 --n-head 8 --ctx 512 --resume \
     --steps 24000 --bs 16 --lr 1e-4 --save-every 2000
 
+python -m blm.run train --stage joint --memory \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 --mix-every 2 --mix-share --resume \
+    --steps 4000 --bs 16 --lr 5e-5 --save-every 1000
+
 # 测试
 python -m blm.run eval --temp 0.5 --max-new 60     # 横幅应为 阶段=joint
 
