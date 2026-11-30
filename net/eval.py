@@ -44,7 +44,7 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
         mem = build_retrieval(pairs)
         lib = random.Random(0).sample(pairs, min(n_mem, len(pairs)))
         print("== 库内问题（验证外部事实记忆→落地） ==")
-        exact = 0
+        hit_ret = covered = 0
         for q, gold in lib:
             prefix, ret = retrieval_prefix(vocab, mem, q)
             new, conf = reply(model, vocab,
@@ -52,13 +52,18 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
                               max_new, temp)
             out = vocab.decode(new).strip()
             gold = gold.strip()
-            exact += int(out == gold)
+            r_gold, r_ret = _norm(gold), _norm(ret or "")
+            ok_ret = bool(r_ret) and (r_ret == r_gold or r_gold[:20] in r_ret)
+            cov = _cover(r_gold, _norm(_strip_boiler(out)))
+            hit_ret += int(ok_ret)
+            covered += int(cov >= 0.7)
             print(f"问: {q}")
-            print(f"记: {ret}")
+            print(f"记: {ret or '无命中'}")
             print(f"它: {out}")
             print(f"答: {gold}")
-            print(f"    (置信={conf:.2f}, 逐字={out == gold})")
-        print(f"[eval] 库内逐字命中 {exact}/{len(lib)}")
+            print(f"    (置信={conf:.2f}, 检索对={ok_ret}, 内容覆盖={cov:.2f})")
+        print(f"[eval] 库内 检索命中 {hit_ret}/{len(lib)}  "
+              f"内容覆盖(≥0.7) {covered}/{len(lib)}")
         print("== 库外问题（诚实失败） ==")
         for q in PROMPTS:
             prefix, ret = retrieval_prefix(vocab, mem, q)
@@ -115,6 +120,29 @@ def _is_repeat(s: str) -> bool:
     return max(s.count(ch) for ch in set(s)) / len(s) > 0.5
 
 
+# 套话前缀：中文 SFT 数据里大量回答以它们开头，直接算重合会把"相关度"顶虚
+# （"好的，我可以…"这类句子本身就能带来 0.2+ 的 bigram 重合）。
+BOILER = ("好的", "当然可以", "当然", "没问题", "以下是", "以下", "我很乐意",
+          "非常乐意", "很高兴", "乐意", "首先", "那么", "总之", "总结一下",
+          "简单来说", "希望", "让我们", "我来", "为您", "根据您")
+_PUNCT = "，。！？、：；,.!?:; \t\n\r—-~…\"'“”‘’()（）[]【】"
+
+
+def _strip_boiler(s: str) -> str:
+    """剥掉开头的礼貌套话与标点，只留下"实际内容"，最多两轮。"""
+    s = s.strip()
+    for _ in range(2):
+        before = s
+        s = s.lstrip(_PUNCT)
+        for p in BOILER:
+            if s.startswith(p) and len(s) > len(p) + 2:
+                s = s[len(p):]
+                break
+        if s == before:
+            break
+    return s
+
+
 def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
               temp: float = 0.6, ckpt: str | None = None,
               memory: bool = False, seed: int = 0) -> None:
@@ -122,6 +150,7 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
 
     只用真实数据（`question/answer` 或 SFT 的 user→assistant 相邻轮），
     建议传一份**未参与训练**的 held-out 文件，否则分数会被记忆抬高。
+    相关度与覆盖率都在剥掉开头套话后计算，避免"好的/当然"这类公共前缀虚高。
     """
     model, vocab = load_model(ckpt)
     path = ckpt_path(ckpt)
@@ -141,7 +170,8 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
         new, conf = reply(model, vocab, [BOS, *prefix, U, *vocab.encode(q), A],
                           max_new, temp)
         out = vocab.decode(new).strip()
-        g, o = _norm(gold), _norm(out)
+        g = _norm(_strip_boiler(gold))
+        o = _norm(_strip_boiler(out))
         rows.append({"q": q, "gold": gold, "out": out, "conf": conf,
                      "dice": _dice(g, o), "cover": _cover(g, o),
                      "empty": not out, "zh": _zh_ratio(out),

@@ -29,9 +29,15 @@ def build_retrieval(pairs: list[tuple[str, str]] | None = None,
 
 
 def retrieval_prefix(vocab: Vocab, mem: RetrievalMemory, query: str,
-                     k: int = 1) -> tuple[list[int], str | None]:
-    """推理时的记忆轮：`<u>问<a>检索答案<eos>`，拼在真正问答之前。"""
-    hits = mem.search(query, k=k)
+                     k: int = 1, min_cover: float | None = None
+                     ) -> tuple[list[int], str | None]:
+    """推理时的记忆轮：`<u>问<a>检索答案<eos>`，拼在真正问答之前。
+
+    `min_cover` 是检索覆盖率阈值（None 用检索器默认值）：低于它的候选视为
+    "无命中"——宁可退回普通对话，也不要把无关条目塞进上下文让模型照着改写。
+    """
+    hits = mem.search(query, k=k) if min_cover is None else \
+        mem.search(query, k=k, min_cover=min_cover)
     if not hits:
         return [], None
     ret = hits[0][1]
