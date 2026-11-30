@@ -142,10 +142,11 @@ def build_corpus(vocab: Vocab, path: str = CORPUS_SRC,
             return np.fromiter(ids, dtype=np.int32, count=len(ids))
 
     chunks: list[np.ndarray] = []
+    dtype = np.uint16 if len(vocab) < 65536 else np.int32
     n = 0
     mark = 50_000_000
     for t in iter_texts(path, max_chars):
-        c = _ids(t)
+        c = _ids(t).astype(dtype, copy=False)    # 逐块降位，避免 int32 峰值翻倍
         chunks.append(c)
         n += len(c)
         if verbose and n >= mark:
@@ -154,10 +155,9 @@ def build_corpus(vocab: Vocab, path: str = CORPUS_SRC,
         if n >= max_chars:
             break
     if not chunks:
-        return np.zeros(0, dtype=np.uint16)
+        return np.zeros(0, dtype=dtype)
     arr = np.concatenate(chunks)
-    dtype = np.uint16 if len(vocab) < 65536 else np.int32
-    return arr[:max_chars].astype(dtype, copy=False)
+    return arr[:max_chars]
 
 
 def _read_conversations(path: str) -> list[list[tuple[str, str]]]:

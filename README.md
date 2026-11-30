@@ -113,6 +113,131 @@ python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 --ctx 512 ...
 - 重构样本的 span 对齐已按 `encode_offsets` 做字符→token 映射（单测 9/9 命中），
   不用再假设"字符下标 = token 下标"。
 
+## 远端从头训练（BPE + ctx512 + 全量对话）
+
+这是 42M 级别的推荐配方：BPE 消除拉丁碎片，ctx512 容纳多轮，全量对话喂够样本。
+产物放独立目录，不与旧实验互相覆盖。
+
+```bash
+cd /mnt/workspace
+cat > e7.env <<'EOF'
+export E7_ARTIFACTS=/mnt/workspace/e7_bpe512
+export E7_CORPUS=/mnt/workspace/minilm/data/sft/sft_t2t_mini.jsonl
+export E7_MYQA=/mnt/workspace/minilm/data/sft/moss_sft.jsonl
+EOF
+source e7.env
+mkdir -p $E7_ARTIFACTS
+```
+
+### 1. 建数据（顺序不能换）
+
+```bash
+# 1.1 词表(32k BPE) + corpus.npy + dialogues.pt
+nohup python -m blm.run prep --bpe 32000 --ctx 512 --max-dialogues 0 \
+    --max-chars 600000000 > $E7_ARTIFACTS/prep.log 2>&1 &
+
+# 1.2 检索记忆样本
+python -m blm.run prep --dialogues-only --memory --ctx 512 --max-dialogues 0
+# 1.3 重构样本（最慢，单跑）
+python -m blm.run prep --dialogues-only --reconstruct --ctx 512 --max-dialogues 0
+```
+
+`dialogues` 必须是几万以上；0 或几百说明 `E7_MYQA` 指错文件或格式不被识别。
+
+### 2. 校验（跳过这步可能白跑几小时）
+
+```bash
+python - <<'EOF'
+import os, torch
+from blm.vocab import Vocab
+from blm.net.train import ART
+v = Vocab.load(os.path.join(ART, 'vocab.json'))
+print('vocab', len(v), getattr(v, 'kind', 'char'))
+for n in ('dialogues.pt', 'dialogues_mem.pt', 'dialogues_rec.pt'):
+    d = torch.load(os.path.join(ART, n), weights_only=False)
+    print(n, len(d), '解码=', repr(v.decode(d[0]['x'][:40])))
+EOF
+```
+
+要求：`kind=bpe`、三个缓存解码出**正常中文**。`prep` 会在缓存旁写
+`.meta.json`（词表大小/kind/ctx），`train` 加载时校验，词表对不上直接抛错。
+
+### 3. lm 段
+
+```bash
+nohup python -m blm.run train --stage lm \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 \
+    --steps 60000 --bs 16 --lr 3e-4 --save-every 2000 \
+    > $E7_ARTIFACTS/lm.log 2>&1 &
+```
+
+停的时候：每 5000 步看一次 bpc，连续两个窗口均值差 < 0.03 即可停（不必跑满），
+然后 `cp $E7_ARTIFACTS/ckpt.pt $E7_ARTIFACTS/ckpt_lm_final.pt`。
+
+### 4. joint：纯对话（1 个 epoch）
+
+```bash
+nohup python -m blm.run train --stage joint \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 --resume \
+    --steps 30000 --bs 16 --lr 1e-4 --save-every 2000 \
+    > $E7_ARTIFACTS/joint_plain.log 2>&1 &
+```
+
+步数按 `对话条数 / (bs/2)` 估：每步只有一半批次是对话，25 万条约 31k 步。
+3k 步只覆盖 0.8%，看不到 `lm_dlg` 下降是算术问题。
+
+### 5. joint：记忆样本（教它用检索）
+
+```bash
+cp $E7_ARTIFACTS/ckpt.pt $E7_ARTIFACTS/ckpt_joint_plain.pt
+nohup python -m blm.run train --stage joint --memory \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 --resume \
+    --steps 4000 --bs 16 --lr 5e-5 --save-every 1000 \
+    > $E7_ARTIFACTS/joint_mem.log 2>&1 &
+```
+
+### 6. 验收
+
+```bash
+# 用真实数据抽检（不要用 hi/你好 这类未出现在对话集里的输入）
+python - <<'EOF'
+import random
+import blm.net.sample as S
+from blm import corpus as C
+from blm.vocab import BOS, U, A
+m, v = S.load_model()
+pairs = C.load_qa_pairs()
+random.seed(1)
+for q, gold in random.sample(pairs, 5):
+    out, conf = S.reply(m, v, [BOS, U, *v.encode(q), A], max_new=60, temp=0.5)
+    print("问:", q[:40]); print("它:", v.decode(out)[:80])
+    print("金:", gold[:60]); print("---")
+EOF
+
+python -m blm.run eval --memory --n-mem 6 --temp 0.5   # 看"库内逐字命中 x/6"
+```
+
+| 阶段 | 指标 | 合格线 |
+|---|---|---|
+| prep | `[prep]` 输出 | vocab=32000、dialogues 几万以上 |
+| lm | bpc | 稳在 4.4–4.7，且 5k 窗口不再降 |
+| joint 纯对话 | `lm_dlg` | 降到 1.5 以下，`lm_corpus` 不超 3.4 |
+| joint 记忆 | `lm_dlg` | 明显低于 2.0 |
+| eval --memory | 库内逐字命中 | ≥ 3/6 |
+
+### 踩过的坑
+
+- **词表与对话缓存错位**：换 `--bpe` 时只重建了 `corpus.npy`，`dialogues*.pt`
+  还是字符级 id，模型学到的是"任意 id 串映射"，`lm_dlg` 卡在 2.1 且 chat 全是乱码。
+  换词表必须三步全重建；现在有 `.meta.json` 指纹校验兜底。
+- **`--save-every` 太大**：chat/eval 只读已落盘的 `ckpt.pt`，1000 步间隔下中断
+  就等于什么都没存。调试期用 200–2000。
+- **ckpt 未落盘就测**：chat 横幅会打印 `阶段=`，非 `joint` 时输出只是语料续写。
+- **演练 OOD 输入**：`hi / 你好 / ？` 不在对话集里，模型只能退回语料分布（HTML/代码
+  模板），这类结果不代表对话能力。
+- **`--reconstruct` 会背样本**：1.7 万条重构样本几百步后 `lm_dlg≈0.03`，
+  同时 `conf_acc≈conf_mean`（假校准）。要提升普通对话必须单独跑纯对话 joint。
+
 ## 推理
 
 ```bash

@@ -29,6 +29,8 @@ def main() -> None:
     pp.add_argument("--ctx", type=int, default=192, help="样本上下文长度（token）")
     pp.add_argument("--max-dialogues", type=int, default=50000,
                     help="对话样本上限，0=全量")
+    pp.add_argument("--bpe-chars", type=int, default=50_000_000,
+                    help="训练分词器时采样的字符数（全量会 OOM，5千万字足够 32k 词表）")
 
     pt = sub.add_parser("train", help="训练")
     pt.add_argument("--stage", choices=["lm", "joint"], default="lm")
@@ -73,7 +75,8 @@ def main() -> None:
     a = p.parse_args()
     if a.cmd == "prep":
         trainer.prep(a.max_chars, a.min_freq, a.dialogues_only, a.corpus_only,
-                     a.memory, a.reconstruct, a.bpe, a.ctx, a.max_dialogues)
+                     a.memory, a.reconstruct, a.bpe, a.ctx, a.max_dialogues,
+                     a.bpe_chars)
     elif a.cmd == "train":
         shape = {k: v for k, v in (("d", a.d), ("n_layer", a.n_layer),
                                    ("n_head", a.n_head), ("ctx", a.ctx)) if v}

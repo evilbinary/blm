@@ -33,10 +33,34 @@ def _paths() -> dict:
     }
 
 
+def _save_samples(samples: list, path: str, vocab, ctx: int) -> None:
+    """存样本并写词表指纹：换词表却没重建缓存时，训练侧能立刻发现。"""
+    torch.save(samples, path)
+    meta = {"vocab": len(vocab), "kind": getattr(vocab, "kind", "char"),
+            "ctx": ctx, "n": len(samples)}
+    with open(path + ".meta.json", "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+
+
+def _check_samples(path: str, vocab) -> None:
+    mp = path + ".meta.json"
+    if not os.path.exists(mp):
+        return
+    with open(mp, encoding="utf-8") as f:
+        meta = json.load(f)
+    now = (len(vocab), getattr(vocab, "kind", "char"))
+    if (meta.get("vocab"), meta.get("kind")) != now:
+        raise ValueError(
+            f"{os.path.basename(path)} 是 vocab={meta.get('vocab')}/"
+            f"{meta.get('kind')} 建的，当前词表是 {now[0]}/{now[1]}："
+            f"token id 与词表错位，请先 --dialogues-only 重建对话缓存")
+
+
 def prep(max_chars: int = 2_000_000, min_freq: int = 2,
          dialogues_only: bool = False, corpus_only: bool = False,
          memory: bool = False, reconstruct: bool = False,
-         bpe: int = 0, ctx: int = 192, max_dialogues: int = C.MYQA_MAX) -> None:
+         bpe: int = 0, ctx: int = 192, max_dialogues: int = C.MYQA_MAX,
+         bpe_chars: int = 50_000_000) -> None:
     os.makedirs(ART, exist_ok=True)
     p = _paths()
     if dialogues_only:
@@ -44,7 +68,7 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         if reconstruct:
             samples = C.build_reconstruct_dialogues(
                 vocab, ctx=ctx, max_dialogues=max_dialogues)
-            torch.save(samples, p["dialogues_rec"])
+            _save_samples(samples, p["dialogues_rec"], vocab, ctx)
             n_span = sum(int((s["gt_gate"] > 0).sum()) for s in samples)
             n_lm = sum(int(s["lm"].sum()) for s in samples)
             print(f"[prep] reconstruct dialogues={len(samples)} "
@@ -54,20 +78,21 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         if memory:
             samples = C.build_memory_dialogues(
                 vocab, ctx=ctx, max_dialogues=max_dialogues)
-            torch.save(samples, p["dialogues_mem"])
+            _save_samples(samples, p["dialogues_mem"], vocab, ctx)
             print(f"[prep] memory dialogues={len(samples)} "
                   f"(vocab kept {len(vocab)}, ctx={ctx})")
             return
         samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues)
-        torch.save(samples, p["dialogues"])
+        _save_samples(samples, p["dialogues"], vocab, ctx)
         print(f"[prep] dialogues={len(samples)} "
               f"(vocab kept {len(vocab)}, ctx={ctx})")
         return
     if corpus_only:
         if bpe:
-            print(f"[prep] 训练 BPE 词表 vocab={bpe}", flush=True)
+            print(f"[prep] 训练 BPE 词表 vocab={bpe} "
+                  f"(采样 {bpe_chars / 1e6:.0f}M 字)", flush=True)
             vocab = C.train_bpe(C.CORPUS_SRC, vocab_size=bpe, out=ART,
-                                max_chars=max_chars)
+                                max_chars=bpe_chars)
             print(f"[prep] BPE vocab={len(vocab)}")
             return
         vocab = Vocab.load(p["vocab"])
@@ -76,9 +101,10 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         print(f"[prep] corpus={len(arr)} tokens (vocab kept {len(vocab)})")
         return
     if bpe:
-        print(f"[prep] 训练 BPE 词表 vocab={bpe}", flush=True)
+        print(f"[prep] 训练 BPE 词表 vocab={bpe} "
+              f"(采样 {bpe_chars / 1e6:.0f}M 字)", flush=True)
         vocab = C.train_bpe(C.CORPUS_SRC, vocab_size=bpe, out=ART,
-                            max_chars=max_chars)
+                            max_chars=bpe_chars)
         print(f"[prep] BPE vocab={len(vocab)}", flush=True)
     else:
         texts: list[str] = []
@@ -105,7 +131,7 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
     arr = C.build_corpus(vocab, max_chars=max_chars)
     np.save(p["corpus"], arr)
     samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues)
-    torch.save(samples, p["dialogues"])
+    _save_samples(samples, p["dialogues"], vocab, ctx)
     print(f"[prep] vocab={len(vocab)} corpus={len(arr)} tokens "
           f"dialogues={len(samples)} ctx<={ctx}")
 
@@ -231,9 +257,12 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     key = "dialogues_rec" if reconstruct else \
         ("dialogues_mem" if memory else "dialogues")
     samples = torch.load(p[key], weights_only=False)
+    _check_samples(p[key], vocab)
     # 重构训练时混入普通对话：否则模型只见过「检索轮 + 问答轮」，
     # 不带检索的 chat 变成分布外，会胡言乱语。
     plain = torch.load(p["dialogues"], weights_only=False) if reconstruct else []
+    if plain:
+        _check_samples(p["dialogues"], vocab)
     intents, labels = C.load_intents(vocab)
 
     cfg = _cfg(vocab, small, len(labels), big, shape)
