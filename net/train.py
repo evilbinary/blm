@@ -208,10 +208,10 @@ def _step_loss(model: BrainNet, x, y, lm, role,
 
 
 def _save(model: BrainNet, opt, cfg: Config, step: int, path: str,
-          quiet: bool = False) -> None:
+          stage: str = "", quiet: bool = False) -> None:
     state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
     torch.save({"cfg": cfg.to_dict(), "state": state,
-                "opt": opt.state_dict(), "step": step}, path)
+                "opt": opt.state_dict(), "step": step, "stage": stage}, path)
     if not quiet:
         print(f"[save] {path} step={step}")
 
@@ -334,4 +334,5 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
                                     **{k: round(float(v), 4) for k, v in running.items()}},
                                    ensure_ascii=False) + "\n")
         if i % save_every == 0 or i == steps:
-            _save(model, opt, cfg, start + i, p["ckpt"], quiet=(i != steps))
+            _save(model, opt, cfg, start + i, p["ckpt"], stage=stage,
+                  quiet=(i != steps))

@@ -50,6 +50,7 @@ def load_model(path: str | None = None) -> tuple[BrainNet, Vocab]:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = BrainNet(Config(**ck["cfg"])).to(device)
     load_state_compat(model, ck["state"])
+    model.stage = ck.get("stage", "")
     model.eval()
     return model, vocab
 
@@ -133,7 +134,11 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
     model, vocab = load_model(ckpt)
     mem = build_retrieval() if memory else None
     print(f"[e7] 功能链对话 | d={model.cfg.d} L={model.cfg.n_layer} "
-          f"ctx={model.cfg.ctx} | 记忆={'检索' if memory else '槽位'} | q 退出")
+          f"ctx={model.cfg.ctx} | 阶段={model.stage or '未知'} | "
+          f"记忆={'检索' if memory else '槽位'} | q 退出")
+    if getattr(model, "stage", "") not in ("joint",):
+        print("[warn] 该 ckpt 没经过 joint 对话训练，输出会是语料续写"
+              "（HTML/代码/说明文模板）；先跑 train --stage joint 再来 chat")
     history: list[int] = [BOS]
     while True:
         try:
