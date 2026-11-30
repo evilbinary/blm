@@ -44,6 +44,10 @@ def main() -> None:
     pt.add_argument("--n-head", type=int, default=None, help="覆盖头数")
     pt.add_argument("--ctx", type=int, default=None,
                     help="覆盖上下文长度（须与 prep --ctx 一致，如 512）")
+    pt.add_argument("--mix-every", type=int, default=0,
+                    help="记忆交错：每 N 层读一次记忆（0=只在最后读一次）")
+    pt.add_argument("--mix-share", action="store_true",
+                    help="多层共享同一次记忆读出（只读一次，后续复用）")
     pt.add_argument("--resume", action="store_true")
     pt.add_argument("--save-every", type=int, default=200)
     pt.add_argument("--memory", action="store_true",
@@ -83,7 +87,10 @@ def main() -> None:
                      a.bpe_chars)
     elif a.cmd == "train":
         shape = {k: v for k, v in (("d", a.d), ("n_layer", a.n_layer),
-                                   ("n_head", a.n_head), ("ctx", a.ctx)) if v}
+                                   ("n_head", a.n_head), ("ctx", a.ctx),
+                                   ("mix_every", a.mix_every)) if v}
+        if a.mix_share:
+            shape["mix_share"] = True
         trainer.train(a.stage, a.steps, a.bs, a.lr, a.small, a.resume,
                       save_every=a.save_every, big=a.big, memory=a.memory,
                       reconstruct=a.reconstruct, shape=shape)

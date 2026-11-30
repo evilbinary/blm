@@ -925,6 +925,65 @@ python -m blm.run eval --pairs <jsonl> --n 200 --temp 0.5 --max-new 60 [--memory
 - 必须传 held-out 文件，否则分数包含记忆成分；
 - `--memory` 模式下检索库就是这批 pairs 本身，衡量的是"抄得准不准"，不是泛化。
 
+## 23. 记忆交错：`--mix-every`（状态全局、记忆逐层）
+
+### 23.1 原因
+
+原实现把 `Reference → State → Memory → FiLM → Copy` 全部放在所有 block **之后**跑一次。
+后果有两个：
+
+- 记忆槽只从最后一层拿到梯度，`mem` 辅助损失长期停在 5.0 不降（§18/§19 的日志）；
+- 浅层句法信息没有机会被记忆调制，`gate`/`m` 无法在不同抽象层级起作用。
+
+交错式（Memorizing Transformer / RETRO 的做法）把记忆读入分散到每层，但**State 是 GRU，
+逐层重跑会让串行开销 ×L**。折中方案：**记忆交错、状态全局**。
+
+### 23.2 公式
+
+```
+for i, blk in enumerate(blocks):
+    h = blk(h)
+    if mix_every and (i+1) % mix_every == 0:
+        if not (mix_share and m 已存在):   # --mix-share：只读一次，后续复用
+            m, β = Memory(h)               # 用当前层隐状态做 query
+        h = h + FiLM_m(m)                  # 只调制记忆
+r = Reference(h); s = State(h, r)
+h = h + FiLM_s(s)                          # 状态仍只算一次，全局调制
+```
+
+`mix_every=0` 时走旧路径 `h += FiLM_s(s) + FiLM_m(Memory(s))`，完全向后兼容。
+
+### 23.3 参数与兼容性
+
+- `Memory` / `FiLM_m` 由各层**共享同一份参数**，所以参数量不变（实测 376,395 == 376,395）；
+- 新增字段只写进 `Config.mix_every`，旧 ckpt 的 `cfg` 缺该键时默认 0，`eval/chat` 仍可加载；
+- ckpt 里带上 `mix_every` 后，推理会按训练时的结构重建，不需要额外参数。
+
+### 23.4 单测（本地 6 层小模型）
+
+| 检查 | 结果 |
+|---|---|
+| 参数量 与 mix=0 相同 | ✅ 376,395 == 376,395 |
+| `Memory` 前向次数（mix=2） | ✅ 3 次；加 `--mix-share` 后 **1 次** |
+| 输出与旧路径有差异（FiLM_m 非零后） | ✅ max diff 0.0585 |
+| 共享/非共享输出有差异 | ✅ max diff 0.0107（记忆槽按训练后尺度初始化） |
+| 因果性（改末位 token 不影响前缀 logits） | ✅ |
+| `memory.keys/vals`、`film_m` 有梯度 | ✅ |
+
+注：`--mix-share` 省的计算很小（读出只有 `T×64×d`），它的主要作用是**让多层看到同一份
+记忆读出**，属于一致性/正则手段；不加则在每个混合点用各自层隐状态重新读。
+
+### 23.5 什么时候才开
+
+默认关闭。开启前提是**记忆已被训练激活**（`--memory` / `--reconstruct` 后
+`gate_span` 明显高于 `gate_free`、`mem` loss 下降）。否则只是把一个未训练的模块
+复制到多层，既难归因也更容易在小数据上过拟合。
+
+```bash
+python -m blm.run train --stage joint --memory \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 --mix-every 2 --resume ...
+```
+
 
 
 

@@ -152,6 +152,23 @@ python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 \
 口径，32M 参数需要 ~6.5 亿 token ≈ 21 万步（bs16/ctx192）；再大就会欠拟合数据、
 先过拟合那 1.7 万条重构样本。当前数据下建议不超过 32M。
 
+## 记忆交错（`--mix-every`）
+
+默认 `0`：所有 block 跑完后统一读一次记忆（旧行为）。设成 `N` 表示**每 N 层**用当前层
+隐状态读一次记忆并做 FiLM 调制；对话状态（GRU）仍然只算一次、全局调制，避免串行
+开销翻倍。`Memory`/`FiLM` 参数各层共享，**参数量不变**，旧 ckpt 仍可加载。
+
+加 `--mix-share` 则**多层共享同一次读出**（只读一次，后续混合点复用），属于一致性/正则
+手段；不加则每个混合点按各自层隐状态重新读。
+
+```bash
+python -m blm.run train --stage joint --memory \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 --mix-every 2 --resume --steps 4000
+```
+
+建议先在 `--memory` 训练把记忆激活（`gate_span` 明显高于 `gate_free`）之后再开，
+详见 `ARCHITECTURE.md` §23。
+
 ## 切换词表（字符级 / BPE）
 
 默认字符级（1 token = 1 字）。加 `--bpe 32000` 改为 ByteLevel BPE，special 固定占

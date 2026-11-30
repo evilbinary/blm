@@ -32,6 +32,11 @@ class Config:
     n_intent: int = 6
     n_role: int = 3
     dropout: float = 0.1
+    # 记忆交错：每 mix_every 层用当前层隐状态读一次记忆并做 FiLM 调制；
+    # 0 = 旧行为（所有 block 跑完后再统一读一次）。
+    mix_every: int = 0
+    # 多层共享同一次记忆读出（只读一次，后续混合点复用结果）
+    mix_share: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -64,20 +69,30 @@ class BrainNet(nn.Module):
 
     def forward(self, idx: torch.Tensor) -> dict:
         h = self.perception(idx)
-        for blk in self.blocks:
+        last_m = None
+        beta = None
+        for i, blk in enumerate(self.blocks):
             h = blk(h)
+            if self.cfg.mix_every and (i + 1) % self.cfg.mix_every == 0:
+                # 多层共享：只读一次，后续混合点复用同一份读出
+                if not (self.cfg.mix_share and last_m is not None):
+                    last_m, beta = self.memory(h)  # 用当前层隐状态读记忆
+                h = h + self.film_m(last_m)        # 状态留到全局算，这里只交错记忆
         r = self.reference(h)
         s = self.state(h, r)
-        m, beta = self.memory(s)              # 逐位置读记忆 (B,T,d)
+        if last_m is None:                         # 旧行为：一次性读记忆
+            last_m, beta = self.memory(s)
+            h = h + self.film_s(s) + self.film_m(last_m)
+        else:                                      # 交错模式：状态全局调制一次
+            h = h + self.film_s(s)
         h_ctx = h                             # 输入侧隐状态，供指针复制
-        h = h + self.film_s(s) + self.film_m(m)
         copy_attn, gate = self.copy_head(h, h_ctx)
         return {
             "logits": self.lm(h),
             "role": self.policy(h),
             "conf": self.conf(h),
             "intent": self.intent(h),
-            "mem": m,
+            "mem": last_m,
             "mem_beta": beta,
             "copy_attn": copy_attn,
             "gate": gate,
