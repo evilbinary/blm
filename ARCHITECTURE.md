@@ -886,6 +886,10 @@ E1b 的 `_rec_sample` 原来用 `align[p] = src_start + si + d` 直接拿字符�
    （`vocab`/`kind`/`ctx`/`n`），`train` 加载时校验；换词表却没重建缓存会直接
    `ValueError`，而不是静默用错位的 token id 训几小时（曾导致 `lm_dlg` 卡在 2.1、
    chat 输出全是乱码）。
+3. **批量编码**：`Vocab.encode_batch` / `BPEVocab.encode_batch`（HF
+   `encode_batch`，Rust 多线程）替代逐条 `encode`。`build_corpus` 每 256 行、
+   `build_dialogues` 每 2000 段一批；本地实测 5.7x（4000 段 13 万字：
+   0.264s → 0.046s）。产物与逐条编码逐 token 相等（已用 `np.array_equal` 校验）。
 
 
 

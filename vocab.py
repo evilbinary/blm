@@ -33,6 +33,9 @@ class Vocab:
     def encode(self, text: str) -> list[int]:
         return [self.stoi.get(c, UNK) for c in text]
 
+    def encode_batch(self, texts) -> list[list[int]]:
+        return [self.encode(t) for t in texts]
+
     def encode_offsets(self, text: str):
         """-> (ids, [(char_start, char_end), ...])，与 ids 等长。"""
         ids = self.encode(text)
@@ -70,6 +73,11 @@ class BPEVocab:
 
     def encode(self, text: str) -> list[int]:
         return self.tok.encode(text, add_special_tokens=False).ids
+
+    def encode_batch(self, texts) -> list[list[int]]:
+        """批量编码：Rust 侧多线程，比逐条 encode 快 5–10 倍。"""
+        encs = self.tok.encode_batch(list(texts), add_special_tokens=False)
+        return [e.ids for e in encs]
 
     def encode_offsets(self, text: str):
         enc = self.tok.encode(text, add_special_tokens=False)

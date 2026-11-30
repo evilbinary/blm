@@ -130,30 +130,37 @@ def build_corpus(vocab: Vocab, path: str = CORPUS_SRC,
                  max_chars: int = 2_000_000, verbose: bool = True) -> np.ndarray:
     """文本流 -> token ids（字符级 / BPE 通用），分块转 numpy 控制内存。"""
     stoi = getattr(vocab, "stoi", None)
-    if stoi is not None:
-        unk = stoi.get("<unk>", 1)
+    unk = stoi.get("<unk>", 1) if stoi is not None else 0
+    dtype = np.uint16 if len(vocab) < 65536 else np.int32
 
-        def _ids(t: str) -> np.ndarray:
-            return np.fromiter((stoi.get(c, unk) for c in t),
-                               dtype=np.int32, count=len(t))
-    else:
-        def _ids(t: str) -> np.ndarray:
-            ids = vocab.encode(t)
-            return np.fromiter(ids, dtype=np.int32, count=len(ids))
+    def _batch_ids(texts: list[str]) -> list[np.ndarray]:
+        # BPE 走 encode_batch（Rust 多线程）；字符级走查表
+        seqs = vocab.encode_batch(texts) if stoi is None else \
+            ([stoi.get(c, unk) for c in t] for t in texts)
+        return [np.fromiter(s, dtype=dtype, count=len(s)) for s in seqs]
 
     chunks: list[np.ndarray] = []
-    dtype = np.uint16 if len(vocab) < 65536 else np.int32
     n = 0
     mark = 50_000_000
-    for t in iter_texts(path, max_chars):
-        c = _ids(t).astype(dtype, copy=False)    # 逐块降位，避免 int32 峰值翻倍
-        chunks.append(c)
-        n += len(c)
+    buf: list[str] = []
+
+    def _flush() -> None:
+        nonlocal n, mark
+        for c in _batch_ids(buf):
+            chunks.append(c)
+            n += len(c)
+        buf.clear()
         if verbose and n >= mark:
             print(f"[corpus] {n / 1e6:.0f}M tokens", flush=True)
             mark += 50_000_000
-        if n >= max_chars:
-            break
+
+    for t in iter_texts(path, max_chars):
+        buf.append(t)
+        if len(buf) >= 256:
+            _flush()
+            if n >= max_chars:
+                break
+    _flush()
     if not chunks:
         return np.zeros(0, dtype=dtype)
     arr = np.concatenate(chunks)
@@ -345,33 +352,43 @@ def build_dialogues(vocab: Vocab, ctx: int,
              收尾既要计入 LM（学会停句），又是独立角色类别。
     """
     samples = []
-    for turns in load_conversations(path, max_dialogues=max_dialogues):
-        ids: list[int] = [BOS]
-        role: list[int] = [-1]              # -1=bos, 0=用户, 1=助手, 2=收尾
-        lm: list[float] = [0.0]             # 1=助手内容或收尾
-        for role_name, content in turns:
-            marker, sp = (U, 0) if role_name != "assistant" else (A, 1)
-            for tok in [marker, *vocab.encode(content)]:
-                ids.append(tok)
-                role.append(sp)
-                lm.append(1.0 if sp == 1 else 0.0)
-            if sp == 1:
-                ids.append(EOS)
-                role.append(2)              # 收尾单独一类
-                lm.append(1.0)              # 收尾也要学
+    step = 2000                        # 分块批量编码，BPE 下快 5–10 倍且内存可控
+    convs = load_conversations(path, max_dialogues=max_dialogues)
+    for lo in range(0, len(convs), step):
+        chunk = convs[lo:lo + step]
+        enc = vocab.encode_batch([c for turns in chunk for _, c in turns])
+        j = 0
+        for turns in chunk:
+            ids: list[int] = [BOS]
+            role: list[int] = [-1]              # -1=bos, 0=用户, 1=助手, 2=收尾
+            lm: list[float] = [0.0]             # 1=助手内容或收尾
+            for role_name, _ in turns:
+                toks = enc[j]
+                j += 1
+                marker, sp = (U, 0) if role_name != "assistant" else (A, 1)
+                for tok in [marker, *toks]:
+                    ids.append(tok)
+                    role.append(sp)
+                    lm.append(1.0 if sp == 1 else 0.0)
+                if sp == 1:
+                    ids.append(EOS)
+                    role.append(2)              # 收尾单独一类
+                    lm.append(1.0)              # 收尾也要学
 
-        if len(ids) < 3:
-            continue
-        x = np.asarray(ids[:-1], dtype=np.int64)
-        y = np.asarray(ids[1:], dtype=np.int64)
-        lm_mask = np.asarray(lm[1:], dtype=np.float32)
-        role_arr = np.asarray(role[1:], dtype=np.int64)
+            if len(ids) < 3:
+                continue
+            x = np.asarray(ids[:-1], dtype=np.int64)
+            y = np.asarray(ids[1:], dtype=np.int64)
+            lm_mask = np.asarray(lm[1:], dtype=np.float32)
+            role_arr = np.asarray(role[1:], dtype=np.int64)
 
-        if len(x) > ctx:
-            x, y, lm_mask, role_arr = (a[-ctx:] for a in (x, y, lm_mask, role_arr))
-        if lm_mask.sum() == 0:
-            continue
-        samples.append({"x": x, "y": y, "lm": lm_mask, "role": role_arr})
+            if len(x) > ctx:
+                x, y, lm_mask, role_arr = (a[-ctx:] for a in (x, y, lm_mask, role_arr))
+            if lm_mask.sum() == 0:
+                continue
+            samples.append({"x": x, "y": y, "lm": lm_mask, "role": role_arr})
+        if lo and lo % 20000 == 0:
+            print(f"[dialogues] {lo}/{len(convs)}", flush=True)
     return samples
 
 

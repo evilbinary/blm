@@ -229,6 +229,9 @@ python -m blm.run eval --memory --n-mem 6 --temp 0.5   # 看"库内逐字命中 
 
 ### 踩过的坑
 
+- **编码很慢**：`build_corpus` / `build_dialogues` 已改走 `encode_batch`
+  （分别 256 行、2000 段一批），本地实测 BPE 快 5.7x；仍是单进程，别指望
+  多卡并行。
 - **BPE 转头直接 OOM**：`train_from_iterator` 会把整句当"词"计数，中文长句 +
   几亿字会吃掉全部内存（现象是 `已杀死`）。分词器只用 `--bpe-chars`（默认 5千万字）
   采样，与 `--max-chars`（语料体量）解耦；`build_corpus` 也已改成逐块 uint16，
