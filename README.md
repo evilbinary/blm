@@ -168,11 +168,22 @@ python -m blm.run prep --dialogues-only --memory --ctx 512 --max-dialogues 0
 python -m blm.run prep --dialogues-only --reconstruct --ctx 512 --max-dialogues 0
 
 # 训练时 ctx 对齐（否则样本被截断）
-python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 --ctx 512 ...
+python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 --ctx 512 \
+    --steps 60000 --bs 16 --lr 3e-4 --save-every 2000 --resume
+
+python -m blm.run train --stage joint \
+    --d 512 --n-layer 8 --n-head 8 --ctx 512 --resume \
+    --steps 24000 --bs 16 --lr 1e-4 --save-every 2000
+
+# 测试
+python -m blm.run eval --temp 0.5 --max-new 60     # 横幅应为 阶段=joint
+
 ```
 
 `--ctx`（默认 192）是对话样本的截断长度，`--max-dialogues`（默认 50000，0=全量）
 是对话条数上限。两者只影响 `prep` 产物，需与训练的 `--ctx` 保持一致。
+
+
 
 要点：
 
@@ -336,6 +347,29 @@ python -m blm.run info                      # 查看产物
 ```
 
 阶段不是 `joint` 时会打印 `[warn]`——此时输出只是语料续写，不代表对话能力。
+
+## 评估（held-out 问答）
+
+`eval` 默认那 8 个通用问题只能看“有没有崩”，不能衡量准确率。用真实问答文件评估：
+
+```bash
+# 建议切一份未参与训练的 held-out 文件，否则分数会被记忆抬高
+python -m blm.run eval --pairs data/heldout.jsonl --n 200 --temp 0.5 --max-new 60
+python -m blm.run eval --pairs data/heldout.jsonl --n 200 --temp 0.5 --memory
+```
+
+输出一行汇总 + 前 3 条样例：
+
+| 指标 | 含义 | 看什么 |
+|---|---|---|
+| 相关(dice≥0.15) | 输出与答案的字符 bigram Dice | 是否在答同一件事（治“牛头不对马嘴”） |
+| 内容命中(覆盖≥0.5) | 答案被输出覆盖的比例 | 是否抄到原有内容（事实题关键） |
+| 空回复 | 第一步就 EOS / 特殊 token | 解码健康度 |
+| 复读 | 单字占比 > 0.5 | 自环 |
+| 中文占比 | 汉字字符比例 | 是否回退英文 |
+| 平均长度 / 平均置信 | — | 是否被截断、置信能否当信号 |
+
+注意：「内容命中」对很短的答案（如 5 个字）会偏乐观，比较不同模型时只看相对变化。
 
 ## 冒烟工具（`blm/smoke/`）
 

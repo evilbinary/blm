@@ -8,7 +8,7 @@ import time
 import torch
 
 from .. import corpus as C
-from ..vocab import A, BOS, EOS, U, Vocab
+from ..vocab import A, BOS, EOS, PAD, U, UNK, Vocab
 from .brain import BrainNet, Config, load_state_compat
 from .retrieval import RetrievalMemory
 
@@ -59,23 +59,31 @@ def load_model(path: str | None = None) -> tuple[BrainNet, Vocab]:
 def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                  max_new: int = 80, temp: float = 0.8, top_k: int = 40,
                  top_p: float = 0.9, rep_penalty: float = 1.3,
-                 no_repeat: int = 3):
+                 no_repeat: int = 3, min_new: int = 2):
     """逐 token 生成：yield 新 token，结束时 return 最后置信。
 
     与 reply 共用同一套采样逻辑；chat 直接消费它做流式打印。
     含重复惩罚 + no-repeat n-gram + nucleus，抑制"嘻嘻嘻""雪雪雪"式复读。
+    `min_new` 之后才允许生成 EOS，挡住"第一步就收尾"的空回复。
     """
     with torch.no_grad():
         ids = list(history)[-model.cfg.ctx:]
         dev = next(model.parameters()).device
         conf = 0.0
         gate = 0.0
+        n_gen = 0
         for _ in range(max_new):
             x = torch.tensor([ids[-model.cfg.ctx:]], dtype=torch.long, device=dev)
             res = model(x)
             conf = float(res["conf"][0, -1])
             gate = float(res["gate"][0, -1])
             logits = res["logits"][0, -1].clone()
+            # 只有 EOS 能作为终止；其余特殊 token 一律屏蔽，
+            # 否则模型偶尔会吐 <u>/<a>/<unk>，解码后表现为空回复
+            for t in (PAD, UNK, BOS, U, A):
+                logits[t] = float("-inf")
+            if n_gen < min_new:
+                logits[EOS] = float("-inf")
             if rep_penalty and rep_penalty != 1.0:
                 for t in set(ids[-model.cfg.ctx:]):
                     logits[t] = logits[t] / rep_penalty if logits[t] > 0 \
@@ -106,6 +114,7 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
             if tok == EOS:
                 return conf
             ids.append(tok)
+            n_gen += 1
             yield tok
         return conf
 
@@ -114,12 +123,12 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
 def reply(model: BrainNet, vocab: Vocab, history: list[int],
           max_new: int = 80, temp: float = 0.8, top_k: int = 40,
           top_p: float = 0.9, rep_penalty: float = 1.3,
-          no_repeat: int = 3) -> tuple[list[int], float]:
+          no_repeat: int = 3, min_new: int = 2) -> tuple[list[int], float]:
     """history 已包含 <u>问题<a>；返回新 token 与最后位置置信。"""
     out: list[int] = []
     conf = 0.0
     gen = stream_reply(model, vocab, history, max_new, temp, top_k,
-                       top_p, rep_penalty, no_repeat)
+                       top_p, rep_penalty, no_repeat, min_new)
     while True:
         try:
             out.append(next(gen))

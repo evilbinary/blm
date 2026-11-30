@@ -71,6 +71,10 @@ def main() -> None:
                     help="检索式评估：库内问题 + 库外问题")
     pe.add_argument("--n-mem", type=int, default=6,
                     help="库内抽检条数")
+    pe.add_argument("--pairs", default=None,
+                    help="真实问答文件（建议 held-out）：输出相关性/命中率等指标")
+    pe.add_argument("--n", type=int, default=200,
+                    help="--pairs 时抽样条数")
 
     a = p.parse_args()
     if a.cmd == "prep":
@@ -87,7 +91,11 @@ def main() -> None:
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory)
     elif a.cmd == "eval":
-        evaluator.run(a.max_new, a.temp, a.ckpt, a.memory, a.n_mem)
+        if a.pairs:
+            evaluator.pairs_run(a.pairs, a.n, a.max_new, a.temp, a.ckpt,
+                                a.memory)
+        else:
+            evaluator.run(a.max_new, a.temp, a.ckpt, a.memory, a.n_mem)
     elif a.cmd == "info":
         for name in ("vocab.json", "corpus.npy", "dialogues.pt",
                      "dialogues_mem.pt", "dialogues_rec.pt", "ckpt.pt"):
