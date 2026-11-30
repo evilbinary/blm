@@ -315,7 +315,9 @@ def load_sft(path: str, max_dialogues: int = MYQA_MAX,
     """
     out: list[list[tuple[str, str]]] = []
     with open(path, encoding="utf-8") as f:
-        for line in f:
+        for n, line in enumerate(f, 1):
+            if n % 200000 == 0:
+                print(f"[sft] 已读 {n} 行, 保留 {len(out)} 段", flush=True)
             line = line.strip()
             if not line:
                 continue
@@ -415,35 +417,45 @@ def build_memory_dialogues(vocab: Vocab, ctx: int, path: str | None = None,
     """
     pairs = load_qa_pairs(path, max_dialogues=max_dialogues)
     samples = []
-    for q, a in pairs:
-        ret = a[:max_answer]
-        ids: list[int] = [BOS]
-        lm: list[float] = [0.0]
-        role: list[int] = [-1]
-        for tok in [U, *vocab.encode(q), A, *vocab.encode(ret), EOS]:
-            ids.append(tok)
-            lm.append(0.0)
-            role.append(-1)
-        for tok in [U, *vocab.encode(q)]:
-            ids.append(tok)
-            lm.append(0.0)
-            role.append(0)
-        for tok in [A, *vocab.encode(a)]:
-            ids.append(tok)
+    step = 2000                        # 分块批量编码（BPE 单条 encode 很慢）
+    for lo in range(0, len(pairs), step):
+        chunk = pairs[lo:lo + step]
+        enc = vocab.encode_batch([t for q, a in chunk
+                                  for t in (q, a[:max_answer], a)])
+        j = 0
+        for _q, _a in chunk:
+            q_ids, ret_ids, a_ids = enc[j], enc[j + 1], enc[j + 2]
+            j += 3
+            ids: list[int] = [BOS]
+            lm: list[float] = [0.0]
+            role: list[int] = [-1]
+            for tok in [U, *q_ids, A, *ret_ids, EOS]:
+                ids.append(tok)
+                lm.append(0.0)
+                role.append(-1)
+            for tok in [U, *q_ids]:
+                ids.append(tok)
+                lm.append(0.0)
+                role.append(0)
+            for tok in [A, *a_ids]:
+                ids.append(tok)
+                lm.append(1.0)
+                role.append(1)
+            ids.append(EOS)
             lm.append(1.0)
-            role.append(1)
-        ids.append(EOS)
-        lm.append(1.0)
-        role.append(2)
+            role.append(2)
 
-        if len(ids) - 1 > ctx:
-            continue
-        samples.append({
-            "x": np.asarray(ids[:-1], dtype=np.int64),
-            "y": np.asarray(ids[1:], dtype=np.int64),
-            "lm": np.asarray(lm[1:], dtype=np.float32),
-            "role": np.asarray(role[1:], dtype=np.int64),
+            if len(ids) - 1 > ctx:
+                continue
+            samples.append({
+                "x": np.asarray(ids[:-1], dtype=np.int64),
+                "y": np.asarray(ids[1:], dtype=np.int64),
+                "lm": np.asarray(lm[1:], dtype=np.float32),
+                "role": np.asarray(role[1:], dtype=np.int64),
         })
+        if lo and lo % 20000 == 0:
+            print(f"[memory] 已处理 {lo}/{len(pairs)} 对 -> {len(samples)} 样本",
+                  flush=True)
     return samples
 
 
@@ -631,11 +643,14 @@ def build_reconstruct_dialogues(vocab: Vocab, ctx: int,
                                    max_pairs=max_pairs,
                                    min_keep=min_keep, max_keep=max_keep)
     samples = []
-    for it in items:
+    for i, it in enumerate(items, 1):
         s = _rec_sample(vocab, ctx, it["q1"], it["a1"][:max_ret],
                         it["q2"], it["a2"][:max_ret])
         if s is not None:
             samples.append(s)
+        if i % 5000 == 0:
+            print(f"[reconstruct] {i}/{len(items)} 对 -> {len(samples)} 样本",
+                  flush=True)
     return samples
 
 
