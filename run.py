@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e7 CLI: prep / train / chat / info。"""
+"""blm CLI: prep / train / chat / info。"""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,7 @@ from .net import sample, train as trainer
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="e7", description="e7 可训练功能链")
+    p = argparse.ArgumentParser(prog="blm", description="blm 可训练功能链")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pp = sub.add_parser("prep", help="构建词表与数据缓存")

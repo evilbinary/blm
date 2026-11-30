@@ -4,14 +4,14 @@
 任务：`<bos><u>Q1<a>A1<eos><u>Q2<a>A2<eos>`，检索轮是真实近似问答，
 目标轮要按 Q2 重排 A2；A1/A2 只共享"该逐字落地"的片段（LCS 块），
 其余位置必须改写。数据来自 `artifacts/dialogues_rec.pt`，先跑
-`python -m e7.run prep --dialogues-only --reconstruct`。
+`python -m blm.run prep --dialogues-only --reconstruct`。
 
 指标（§20.1.1 口径）：整句逐字率只作参考，主看片段保留率（相对真答的覆盖）、
 照抄来源比例（相对检索答案的覆盖，越低越像重构）、门控开在 span / 非 span 的比例、
 指针在 span 上的命中率。
 
-python -m e7.smoke.reconstruct --mode lm   --steps 3000
-python -m e7.smoke.reconstruct --mode copy --steps 3000
+python -m blm.smoke.reconstruct --mode lm   --steps 3000
+python -m blm.smoke.reconstruct --mode copy --steps 3000
 """
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ def greedy(model: BrainNet, prompt: list[int], use_copy: bool, ctx: int,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="e7 重构冒烟")
+    ap = argparse.ArgumentParser(description="blm 重构冒烟")
     ap.add_argument("--mode", choices=["copy", "lm"], default="copy")
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--bs", type=int, default=8)

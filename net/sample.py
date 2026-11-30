@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e7 采样与对话：加载训练产物，按 <u>...<a> 格式续写。"""
+"""blm 采样与对话：加载训练产物，按 <u>...<a> 格式续写。"""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,8 @@ from .brain import BrainNet, Config, load_state_compat
 from .retrieval import RetrievalMemory
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ART = os.environ.get("E7_ARTIFACTS", os.path.join(HERE, "artifacts"))
+ART = (os.environ.get("BLM_ARTIFACTS") or os.environ.get("E7_ARTIFACTS")
+       or os.path.join(HERE, "artifacts"))
 
 
 def load_memory_pairs() -> list[tuple[str, str]]:
@@ -133,10 +134,10 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
          no_repeat: int = 3, memory: bool = False) -> None:
     model, vocab = load_model(ckpt)
     vpath = os.path.join(ART, "vocab.json")
-    print(f"[e7] ckpt={ckpt_path(ckpt)}")
-    print(f"[e7] vocab={vpath} ({len(vocab)} tokens, {getattr(vocab, 'kind', 'char')})")
+    print(f"[blm] ckpt={ckpt_path(ckpt)}")
+    print(f"[blm] vocab={vpath} ({len(vocab)} tokens, {getattr(vocab, 'kind', 'char')})")
     mem = build_retrieval() if memory else None
-    print(f"[e7] 功能链对话 | d={model.cfg.d} L={model.cfg.n_layer} "
+    print(f"[blm] 功能链对话 | d={model.cfg.d} L={model.cfg.n_layer} "
           f"ctx={model.cfg.ctx} | 阶段={model.stage or '未知'} | "
           f"记忆={'检索' if memory else '槽位'} | q 退出")
     if getattr(model, "stage", "") not in ("joint",):

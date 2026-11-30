@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e7 两段训练：语料预热 → 对话联合。"""
+"""blm 两段训练：语料预热 → 对话联合。"""
 from __future__ import annotations
 
 import json
@@ -16,7 +16,8 @@ from .brain import (BrainNet, Config, conf_loss, intent_loss, lm_loss,
                     load_state_compat, role_loss)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ART = os.environ.get("E7_ARTIFACTS", os.path.join(HERE, "artifacts"))
+ART = (os.environ.get("BLM_ARTIFACTS") or os.environ.get("E7_ARTIFACTS")
+       or os.path.join(HERE, "artifacts"))
 SMALL = {"d": 96, "n_layer": 2, "n_head": 2, "ctx": 64}
 BIG = {"d": 384, "n_layer": 6, "n_head": 6, "ctx": 192}
 

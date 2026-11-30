@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e7 BrainNet：把功能模块串成一条可端到端训练的链。"""
+"""blm BrainNet：把功能模块串成一条可端到端训练的链。"""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass

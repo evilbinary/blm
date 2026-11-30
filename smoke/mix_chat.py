@@ -5,8 +5,8 @@
 同时不破坏重构链路。指标：普通对话留出 CE、重构 span/free 逐字、
 语料 bpc、普通模式贪心首字是否又是 `<a>` 自环。
 
-python -m e7.smoke.mix_chat --mix 0 --steps 1200   # 只训 重构+语料（复现现状）
-python -m e7.smoke.mix_chat --mix 1 --steps 1200   # 重构+普通+语料（方案）
+python -m blm.smoke.mix_chat --mix 0 --steps 1200   # 只训 重构+语料（复现现状）
+python -m blm.smoke.mix_chat --mix 1 --steps 1200   # 重构+普通+语料（方案）
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def plain_ce(model: BrainNet, batch) -> float:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="e7 混训冒烟")
+    ap = argparse.ArgumentParser(description="blm 混训冒烟")
     ap.add_argument("--mix", type=int, choices=[0, 1], default=1)
     ap.add_argument("--steps", type=int, default=1200)
     ap.add_argument("--bs", type=int, default=8)

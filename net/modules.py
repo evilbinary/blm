@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e7 功能模块：每个类对应 ARCHITECTURE.md §2 的一个公式。"""
+"""blm 功能模块：每个类对应 ARCHITECTURE.md §2 的一个公式。"""
 from __future__ import annotations
 
 import math

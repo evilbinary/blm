@@ -1,14 +1,83 @@
-# e7 — 字级对话模型（检索记忆 + 指针复制）
+# blm — 可训练功能链语言模型
 
-d384 / 6 层 / 6 头 / ctx192 的字级因果 Transformer（vocab ≈ 5943，约 15M 参数）。
-内部语义记忆用槽位 `Memory` 训练；外部事实记忆用无参的字符 bigram 检索
-（`net/retrieval.py`）；`CopyHead` 负责把上下文里"该逐字落地"的片段拷进回答，
-门控决定哪里开、哪里关。
+`blm` 是一个**完全从零训练**的中文对话模型实现：不加载任何外部预训练权重，
+所有参数都由自己的数据与调度训出来。核心思路是把语言能力拆成一条**可微分的
+功能链**——感知、指代、对话状态、语义记忆、置信/元认知、意图、策略、表达——
+每一环都参与梯度回传，而不是用规则、模板或硬查表拼接（那是上一代 e6 的做法，
+本代全部替换为可微实现）。
+
+仓库当前是第七代实现（前身为 `e6`）。
+
+## 能力一览
+
+| 功能 | 形式 | 模块 | 是否参与训练 |
+|---|---|---|---|
+| 感知 | `h⁰ = E[x] + P[pos]` | `Perception` | ✅ |
+| 主干 | `h = Block^L(h⁰)`（因果注意力 + GELU FFN + LayerNorm） | `Block` | ✅ |
+| 指代/省略 | `r_t = Σ_{i≤t} α_ti v_i`，逐位置因果池化 | `Reference` | ✅ |
+| 对话状态 | `s_t = GRU(s_{t-1}, [h_t; r_t])` | `State` | ✅ |
+| 语义记忆 | `m = Σ_j β_j v_j`，槽位 `K,V` 软检索 | `Memory` | ✅ |
+| 置信/元认知 | `c_t = σ(w·h'_t)`，自监督（误差越小越自信） | `ConfHead` | ✅ |
+| 意图/语用 | `u = softmax(W_u·h'_T)` | `IntentHead` | ✅ |
+| 策略 | `π_t = softmax(W_a·h'_t)` | `PolicyHead` | ✅ |
+| 表达 | `p(y_t) = softmax(W_e·h'_t)`，`W_e` 与 `E` 共享 | `lm` | ✅ |
+| 逐字复制 | 门控 + 指针，从上下文拷专名/数字/术语 | `CopyHead` | ✅ |
+| 外部事实记忆 | 字符 bigram + IDF 检索，无参数、不参与梯度 | `net/retrieval.py` | ❌ |
+
+条件注入：`h'_t = h_t + FiLM_s(s_t) + FiLM_m(m)`，`FiLM` 零初始化，由训练自己
+学出"状态与记忆如何影响措辞"。
+
+## 设计原则
+
+1. **单模型、多段调度**：不是一个任务一个模型，而是同一套参数先语料预热
+   （`stage=lm`）、再对话联合（`stage=joint`），联合阶段所有模块一起解冻。
+2. **只用真实数据**：不合成训练对话；对话能力来自真实 SFT / 问答语料，
+   语料只做语言底子。
+3. **训练期全分布，推理期才采样**：训练全程 teacher forcing + 分布输出，
+   `argmax`/采样只出现在推理，避免训练/推理指标脱节。
+4. **规模全参数化**：词表（字符级 / BPE）、上下文长度、对话条数、模型宽度深度
+   都能从命令行切换，换机器只改环境变量，不改代码。
+5. **可解释的失败**：置信头、复制门控、轮次角色头都是可单独观测的指标，
+   出问题能定位到具体环节，而不是"loss 不降"。
+
+## 训练路线
+
+```
+prep ──▶ corpus.npy + dialogues*.pt
+             │
+             ├─ stage=lm      语料 next-token 预热（语言底子）
+             └─ stage=joint   对话窗口 + 语料窗口混批，端到端联合
+                    ├─ --memory       检索记忆样本（教模型用外部事实）
+                    └─ --reconstruct  重构样本（教部分逐字复制）
+```
+
+对话数据打包格式（`<u>` 用户轮、`<a>` 助手轮，loss 只算 `<a>` 之后到 `<eos>`）：
+
+```
+<bos> <u> 用户1 <a> 助手1 <eos> <u> 用户2 <a> 助手2 <eos>
+```
+
+特殊 token 固定占 id 0–5：`<pad> <unk> <bos> <eos> <u> <a>`。
+
+## 规模参考
+
+| 配置 | d / L / H | ctx | 参数量（字符级） | 用途 |
+|---|---|---|---|---|
+| `--small` | 96 / 2 / 2 | 64 | ≈0.8M | 链路冒烟 |
+| `--big` | 384 / 6 / 6 | 192 | 15.4M | 早期正式训练 |
+| 推荐（BPE 32k） | 512 / 8 / 8 | 512 | 46.1M | 当前远端配方 |
+
+参数量随词表增长（BPE 32k 时同架构 +13M 左右，来自输入输出共享的嵌入）。
+经验口径：语料 token 数 / 参数量在 **4–8** 之间比较健康；低于 3 会明显背模板。
+
+> 源码目录与部署包名都是 `blm`，下文命令本地、远端通用。
+> 环境变量用 `BLM_*`（旧名 `E7_*` 仍兼容）。
 
 ## 依赖
 
 ```bash
 pip install torch numpy
+pip install tokenizers      # 仅使用 BPE 词表时需要
 ```
 
 Python ≥ 3.10，CPU 可跑（慢），GPU 自动使用。
@@ -20,17 +89,17 @@ Python ≥ 3.10，CPU 可跑（慢），GPU 自动使用。
 | 文件 | 说明 |
 |---|---|
 | `data/my.jsonl` | 真实问答，字段 `question` / `answer`，约 27 万条 |
-| `pretrain_t2t_mini.jsonl` | 预训练语料（用 `E7_CORPUS` 指定路径，默认是 Windows 本地路径） |
+| `pretrain_t2t_mini.jsonl` | 预训练语料（用 `BLM_CORPUS` 指定路径，默认是 Windows 本地路径） |
 
 也支持 SFT 的 `{"conversations": [{"role": ..., "content": ...}]}`（或 `from`/`value`）
-格式，直接把这类文件指给 `E7_MYQA` / `E7_CORPUS` 即可，语料取全部轮次、问答取
+格式，直接把这类文件指给 `BLM_MYQA` / `BLM_CORPUS` 即可，语料取全部轮次、问答取
 相邻的 user→assistant 轮：
 
 换机器不用改代码，直接给环境变量：
 
 ```bash
-export E7_MYQA=/mnt/workspace/blm/data/my.jsonl
-export E7_CORPUS=/mnt/workspace/data/pretrain_t2t_mini.jsonl
+export BLM_MYQA=/mnt/workspace/blm/data/my.jsonl
+export BLM_CORPUS=/mnt/workspace/data/pretrain_t2t_mini.jsonl
 ```
 
 `data/`、`artifacts/` 不进仓库。
@@ -39,17 +108,17 @@ export E7_CORPUS=/mnt/workspace/data/pretrain_t2t_mini.jsonl
 
 ```bash
 # 1) 词表 + 语料 + 普通对话（默认只取 200 万字，要全量必须给 --max-chars）
-python -m e7.run prep --max-chars 100000000
+python -m blm.run prep --max-chars 100000000
 
 # 2) 派生样本（保持词表）
-python -m e7.run prep --dialogues-only --memory        # 检索记忆样本
-python -m e7.run prep --dialogues-only --reconstruct   # 重构样本（span 对齐）
+python -m blm.run prep --dialogues-only --memory        # 检索记忆样本
+python -m blm.run prep --dialogues-only --reconstruct   # 重构样本（span 对齐）
 
 # 3) 语料预热
-python -m e7.run train --stage lm --big --steps 20000 --bs 16 --lr 3e-4 --save-every 1000
+python -m blm.run train --stage lm --big --steps 20000 --bs 16 --lr 3e-4 --save-every 1000
 
 # 4) 联合训练：重构 1/2 + 普通对话 1/4 + 语料 1/4
-python -m e7.run train --stage joint --reconstruct --big --resume \
+python -m blm.run train --stage joint --reconstruct --big --resume \
     --steps 6000 --bs 16 --lr 5e-5 --save-every 500
 ```
 
@@ -109,7 +178,7 @@ python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 --ctx 512 ...
 
 - `vocab.json` 的 `kind` 决定加载实现，训练/推理/评估自动识别，不用改命令；
 - 字符级和 BPE 的产物互不兼容，换词表必须整套重建，且不能 `--resume` 旧 ckpt；
-- 用 `E7_ARTIFACTS` 把两套实验分目录，避免互相覆盖；
+- 用 `BLM_ARTIFACTS` 把两套实验分目录，避免互相覆盖；
 - BPE 下 `corpus.npy` 存 uint16（vocab < 65536），体积减半；
 - 重构样本的 span 对齐已按 `encode_offsets` 做字符→token 映射（单测 9/9 命中），
   不用再假设"字符下标 = token 下标"。
@@ -121,13 +190,14 @@ python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 --ctx 512 ...
 
 ```bash
 cd /mnt/workspace
-cat > e7.env <<'EOF'
-export E7_ARTIFACTS=/mnt/workspace/e7_bpe512
-export E7_CORPUS=/mnt/workspace/minilm/data/sft/sft_t2t_mini.jsonl
-export E7_MYQA=/mnt/workspace/minilm/data/sft/moss_sft.jsonl
+cat > blm.env <<'EOF'
+# 产物目录沿用旧名 e7_bpe512，避免打断正在跑的训练；新实验可直接改成 blm_xxx
+export BLM_ARTIFACTS=/mnt/workspace/e7_bpe512
+export BLM_CORPUS=/mnt/workspace/minilm/data/sft/sft_t2t_mini.jsonl
+export BLM_MYQA=/mnt/workspace/minilm/data/sft/moss_sft.jsonl
 EOF
-source e7.env
-mkdir -p $E7_ARTIFACTS
+source blm.env
+mkdir -p $BLM_ARTIFACTS
 ```
 
 ### 1. 建数据（顺序不能换）
@@ -136,7 +206,7 @@ mkdir -p $E7_ARTIFACTS
 # 1.1 词表(32k BPE) + corpus.npy + dialogues.pt
 nohup python -m blm.run prep --bpe 32000 --bpe-chars 50000000 \
     --ctx 512 --max-dialogues 0 --max-chars 600000000 \
-    > $E7_ARTIFACTS/prep.log 2>&1 &
+    > $BLM_ARTIFACTS/prep.log 2>&1 &
 
 # 1.2 检索记忆样本
 python -m blm.run prep --dialogues-only --memory --ctx 512 --max-dialogues 0
@@ -144,7 +214,7 @@ python -m blm.run prep --dialogues-only --memory --ctx 512 --max-dialogues 0
 python -m blm.run prep --dialogues-only --reconstruct --ctx 512 --max-dialogues 0
 ```
 
-`dialogues` 必须是几万以上；0 或几百说明 `E7_MYQA` 指错文件或格式不被识别。
+`dialogues` 必须是几万以上；0 或几百说明 `BLM_MYQA` 指错文件或格式不被识别。
 
 ### 2. 校验（跳过这步可能白跑几小时）
 
@@ -170,11 +240,11 @@ EOF
 nohup python -m blm.run train --stage lm \
     --d 512 --n-layer 8 --n-head 8 --ctx 512 \
     --steps 60000 --bs 16 --lr 3e-4 --save-every 2000 \
-    > $E7_ARTIFACTS/lm.log 2>&1 &
+    > $BLM_ARTIFACTS/lm.log 2>&1 &
 ```
 
 停的时候：每 5000 步看一次 bpc，连续两个窗口均值差 < 0.03 即可停（不必跑满），
-然后 `cp $E7_ARTIFACTS/ckpt.pt $E7_ARTIFACTS/ckpt_lm_final.pt`。
+然后 `cp $BLM_ARTIFACTS/ckpt.pt $BLM_ARTIFACTS/ckpt_lm_final.pt`。
 
 ### 4. joint：纯对话（1 个 epoch）
 
@@ -182,7 +252,7 @@ nohup python -m blm.run train --stage lm \
 nohup python -m blm.run train --stage joint \
     --d 512 --n-layer 8 --n-head 8 --ctx 512 --resume \
     --steps 30000 --bs 16 --lr 1e-4 --save-every 2000 \
-    > $E7_ARTIFACTS/joint_plain.log 2>&1 &
+    > $BLM_ARTIFACTS/joint_plain.log 2>&1 &
 ```
 
 步数按 `对话条数 / (bs/2)` 估：每步只有一半批次是对话，25 万条约 31k 步。
@@ -191,11 +261,11 @@ nohup python -m blm.run train --stage joint \
 ### 5. joint：记忆样本（教它用检索）
 
 ```bash
-cp $E7_ARTIFACTS/ckpt.pt $E7_ARTIFACTS/ckpt_joint_plain.pt
+cp $BLM_ARTIFACTS/ckpt.pt $BLM_ARTIFACTS/ckpt_joint_plain.pt
 nohup python -m blm.run train --stage joint --memory \
     --d 512 --n-layer 8 --n-head 8 --ctx 512 --resume \
     --steps 4000 --bs 16 --lr 5e-5 --save-every 1000 \
-    > $E7_ARTIFACTS/joint_mem.log 2>&1 &
+    > $BLM_ARTIFACTS/joint_mem.log 2>&1 &
 ```
 
 ### 6. 验收
@@ -250,43 +320,62 @@ python -m blm.run eval --memory --n-mem 6 --temp 0.5   # 看"库内逐字命中 
 ## 推理
 
 ```bash
-python -m e7.run chat                      # 无检索（当前版本此模式不可用，见下）
-python -m e7.run chat --memory             # 先检索外部记忆再回答
-python -m e7.run eval                      # 普通模式抽检
-python -m e7.run eval --memory --n-mem 8   # 检索式评估：库内 + 库外
-python -m e7.run info                      # 查看产物
+python -m blm.run chat                      # 纯模型对话（不检索外部事实）
+python -m blm.run chat --memory             # 先检索外部记忆再回答
+python -m blm.run eval                      # 普通模式抽检
+python -m blm.run eval --memory --n-mem 8   # 检索式评估：库内 + 库外
+python -m blm.run info                      # 查看产物
 ```
 
-## 冒烟工具（`e7/smoke/`）
+`chat` 启动时会打印实际加载的 **ckpt 路径、词表路径与规模、训练阶段**：
+
+```
+[blm] ckpt=/mnt/workspace/e7_bpe512/ckpt.pt
+[blm] vocab=/mnt/workspace/e7_bpe512/vocab.json (32000 tokens, bpe)
+[blm] 功能链对话 | d=512 L=8 ctx=512 | 阶段=joint | 记忆=检索 | q 退出
+```
+
+阶段不是 `joint` 时会打印 `[warn]`——此时输出只是语料续写，不代表对话能力。
+
+## 冒烟工具（`blm/smoke/`）
 
 ```bash
-python -m e7.smoke.retrieval_hit                       # 检索命中率
-python -m e7.smoke.copy_memory --mode copy --steps 3000 # 指针/门控是否可学
-python -m e7.smoke.reconstruct --mode copy --ckpt artifacts/ckpt.pt --greedy 12
-python -m e7.smoke.mix_chat --mix 0|1 --steps 1200     # 混训对比（1.46M，CPU 可跑）
+python -m blm.smoke.retrieval_hit                       # 检索命中率
+python -m blm.smoke.copy_memory --mode copy --steps 3000 # 指针/门控是否可学
+python -m blm.smoke.reconstruct --mode copy --ckpt artifacts/ckpt.pt --greedy 12
+python -m blm.smoke.mix_chat --mix 0|1 --steps 1200     # 混训对比（1.46M，CPU 可跑）
 ```
 
 ## 已知边界
 
-- **无检索的 `chat` 不可用**：训练样本只包含「检索轮 + 问答轮」，`<u>问<a>` 前缀是
-  分布外，模型会掉进 `<a>` 自环再退化到高频答案壳子。joint 阶段已混入普通对话来修，
-  1.46M 验证：普通前缀 CE 5.55 → 4.55、自环消失。
+- **纯 `chat` 依赖 joint 纯对话阶段**：`stage=lm` 的 ckpt 只见过语料，`<u>问<a>`
+  前缀对它接近分布外，输出会退化成语料模板（HTML/代码/说明文）。跑过
+  `train --stage joint` 后才会稳定进入"回答"模式。
+- **只训 `--memory` 也不够**：全套训练样本都是「检索轮 + 问答轮」时，普通
+  `<u>问<a>` 前缀仍不稳定；必须混入普通对话窗口（joint 已内置 1/2 对话）。
 - **检索没有 abstain**：字符 bigram 打分在库内/库外完全重叠（库外中位 0.40 反而高于
   库内非自身 0.34），阈值不可行；"不知道"只能作为训练信号引入。
 - **多轮不支持**：`chat --memory` 每轮重置历史（对齐训练分布），追问拿不到上一轮信息。
-- 置信头在因果修复前训练，当前偏乐观（错答也可能报 0.99）。
+- **置信头需要足够训练量**：`conf_acc ≈ conf_mean` 时说明它只学到基准率，
+  此阶段显示的置信度不可当作可靠性信号。
+- **参数量受数据量约束**：语料 token / 参数 < 3 时，模型宁可背模板也不泛化，
+  表现为"训练指标很好、实际答非所问"。
 
 ## 结构
 
 ```
-e7/
+blm/                    （包名 = 目录名）
   run.py               CLI: prep / train / chat / eval / info
-  corpus.py            数据构建：语料、对话、检索记忆、重构配对
-  vocab.py             字级词表
-  net/brain.py         BrainNet、损失（lm / role / conf / intent）
-  net/modules.py       注意力、槽位记忆、因果 Reference、CopyHead
-  net/train.py         两段训练 + 混训采样
+  corpus.py            数据构建：BPE 训练、语料、对话、检索记忆、重构配对
+  vocab.py             词表：字符级 Vocab / BPE BPEVocab（load_vocab 自动分发）
+  net/brain.py         BrainNet、Config、损失（lm / role / conf / intent）
+  net/modules.py       注意力、槽位 Memory、因果 Reference、CopyHead
+  net/train.py         prep 与 lm/joint 训练、混批采样、ckpt 保存
   net/sample.py        采样、检索推理、交互 chat
-  net/retrieval.py     字符 bigram + IDF 的外部事实记忆
+  net/eval.py          固定问题集评估（普通 / 检索）
+  net/retrieval.py     字符 bigram + IDF 的外部事实记忆（无参数）
   smoke/               小模型冒烟与对比实验
 ```
+
+相关文档：[ARCHITECTURE.md](ARCHITECTURE.md) 记录每一处机制的设计动机、
+公式、验证数据与踩坑（含 BPE 切换、ctx 参数化、词表指纹校验）。

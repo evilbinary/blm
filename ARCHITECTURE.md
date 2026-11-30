@@ -1,23 +1,23 @@
-# e7：可训练功能链（语言皮层）
+# blm：可训练功能链（语言皮层）
 
-## 1. 为什么另起 e7
+## 1. 为什么另起 blm
 
 e6 把 10 个功能各自做成了最小可验证实现：规则理解、18 条事实的图、7 个表达模板、6 类意图分类器。它能跑通闭域 20 条用例，但**没有任何一环在学"下一个字是什么"**，所以拼不出自由对话；每个功能一个小模型，梯度也串不起来。
 
-e7 换组织方式：**功能仍然是公式，但公式带权重，整条链由同一个对话损失端到端训练。**
+blm 换组织方式：**功能仍然是公式，但公式带权重，整条链由同一个对话损失端到端训练。**
 
 ```
 x → φ → 指代 → 意图 → 理解 → 记忆 → 置信 → 策略 → 表达 → y
         └────────── 所有 θ 由 L(y, y*) 反向传播更新 ──────────┘
 ```
 
-e6 保留为回归基线，不再扩展；新能力全部进 e7。
+e6 保留为回归基线，不再扩展；新能力全部进 blm。
 
 ## 2. 公式与参数
 
 记号：`x` 输入，`h` 主干隐状态，`s` 对话状态，`r` 指代上下文，`m` 记忆读出，`c` 置信，`a` 动作，`y` 输出，`θ` 参数，`σ` sigmoid，`H` 熵。
 
-| 功能 | 公式 | 参数 | e7 模块 |
+| 功能 | 公式 | 参数 | blm 模块 |
 |---|---|---|---|
 | 感知 | `h⁰ = E[x] + P[pos]` | `E, P` | `Perception` |
 | 主干 | `h = Block^L(h⁰)` | 注意力/FFN | `Block` |
@@ -45,9 +45,9 @@ h'_t = h_t + Film_s(s_t) + Film_m(m)
 
 ## 3. 三处不可导改造
 
-e6 里这三处断了梯度，e7 必须换掉：
+e6 里这三处断了梯度，blm 必须换掉：
 
-| 环节 | e6 | e7 |
+| 环节 | e6 | blm |
 |---|---|---|
 | 指代 | 字符串替换拼候选 | 对窗口内历史隐状态做注意力 |
 | 理解/记忆 | `walk_chain` 硬查图 | 事实槽 `K,V` 上的软检索 |
@@ -90,11 +90,11 @@ L = CE_lm(assistant 位)
 |---|---|---|
 | 预训练语料 | `e:\workspace\yac\app\llm\pretrain_t2t_mini.jsonl`（1.18GB） | 语言底子 |
 | 对话（人设） | `e:\workspace\yac\app\llm\chat_data.jsonl`（1500 轮，带人设） | 对话/轮次/置信 |
-| 对话（通用） | LCCC base valid+test（3 万段，取 2 万）→ `e7/data/lccc/` | 通用闲聊，扩大问法覆盖 |
-| 意图标注 | `e6/data/intent.jsonl`（289 条）复制到 `e7/data/` | 意图头 |
+| 对话（通用） | LCCC base valid+test（3 万段，取 2 万）→ `blm/data/lccc/` | 通用闲聊，扩大问法覆盖 |
+| 意图标注 | `e6/data/intent.jsonl`（289 条）复制到 `blm/data/` | 意图头 |
 
 LCCC 说明：THUCoAI 的 LCCC（MIT），原始文件按字用空格分隔，`corpus.load_lccc` 读入时去掉空格；
-数据放在 `e7/data/lccc/`，不入仓库。语料没有角色标记，对话能力来自 chat_data + LCCC；
+数据放在 `blm/data/lccc/`，不入仓库。语料没有角色标记，对话能力来自 chat_data + LCCC；
 两者都用同一套 `<u>/<a>` 打包，按采样比例混合，不额外生成模板对话。
 
 ## 7. 规模与硬件
@@ -119,11 +119,11 @@ LCCC 说明：THUCoAI 的 LCCC（MIT），原始文件按字用空格分隔，`c
 命令：
 
 ```bash
-python -m e7.run prep --max-chars 2000000
-python -m e7.run prep --dialogues-only        # 只重建对话缓存，词表不动
-python -m e7.run train --stage lm --steps 300 --small
-python -m e7.run train --stage joint --steps 200 --small --resume
-python -m e7.run chat --small
+python -m blm.run prep --max-chars 2000000
+python -m blm.run prep --dialogues-only        # 只重建对话缓存，词表不动
+python -m blm.run train --stage lm --steps 300 --small
+python -m blm.run train --stage joint --steps 200 --small --resume
+python -m blm.run chat --small
 ```
 
 ## 9. 边界（先写清楚，避免再走偏）
@@ -141,7 +141,7 @@ python -m e7.run chat --small
 ## 10. 文件
 
 ```
-e7/
+blm/
   ARCHITECTURE.md
   vocab.py        字符词表
   corpus.py       语料 / 对话打包
@@ -196,7 +196,7 @@ train --stage joint 70 步     lm 6.23   bpc 9.0   role_acc 0.46   conf 0.51
 | role_acc | 0.495（随机 0.333） |
 | 置信均值 | 0.41 |
 
-未见问法采样（`python -m e7.run eval`）：
+未见问法采样（`python -m blm.run eval`）：
 
 ```
 你: 讲个笑话
@@ -234,7 +234,7 @@ train --stage joint 70 步     lm 6.23   bpc 9.0   role_acc 0.46   conf 0.51
 切换数据后的变化：`lm_dlg` 从首步 5.55 降到 3.8 附近，随后 600 步基本平台；
 `bpc` 从 5.87 降到 5.53；语料损失稳定在 3.9，没有灾难性遗忘。
 
-采样（`python -m e7.run eval`，step 2140）：
+采样（`python -m blm.run eval`，step 2140）：
 
 ```
 你: 你是谁
@@ -289,8 +289,8 @@ train --stage joint 70 步     lm 6.23   bpc 9.0   role_acc 0.46   conf 0.51
 命令：
 
 ```bash
-python -m e7.run train --stage lm    --steps 800 --bs 16 --lr 3e-4 --big --save-every 200
-python -m e7.run train --stage joint --steps 600 --bs 16 --lr 1e-4 --big --resume
+python -m blm.run train --stage lm    --steps 800 --bs 16 --lr 3e-4 --big --save-every 200
+python -m blm.run train --stage joint --steps 600 --bs 16 --lr 1e-4 --big --resume
 ```
 
 指标（joint 末段；大模型取 step 1100–1400 窗口）：
@@ -303,7 +303,7 @@ python -m e7.run train --stage joint --steps 600 --bs 16 --lr 1e-4 --big --resum
 | `role_acc` | 0.481 | 0.478 |
 | `conf` BCE / `conf_mean` | 0.597 / 0.41 | 0.599 / 0.43 |
 
-采样对比（`python -m e7.run eval`）：
+采样对比（`python -m blm.run eval`）：
 
 ```
 # 大模型 step 1400
@@ -551,7 +551,7 @@ gap       = -0.093     # 无过拟合，真泛化
 
 | 项 | 值 |
 |---|---|
-| 源 | `e7/data/my.jsonl`（27.4 万条真实 `question`/`answer`） |
+| 源 | `blm/data/my.jsonl`（27.4 万条真实 `question`/`answer`） |
 | 过滤 | 问题 ≥2 字、回复 5–300 字、去广告、精确去重 → 25.6 万条 |
 | 采样 | reservoir 取 **5 万条**（保多样性） |
 | 答长 | p50=36 / p95=112 字（LCCC 多为 5–15 字短句） |
@@ -678,8 +678,8 @@ L = CE_mix + λ_role·CE_role + λ_conf·BCE_conf
 实现落点：`net/modules.py` 加 `CopyHead`/`PlanHead`；`net/brain.py` forward 返回
 `copy_attn`/`plan`；`net/train.py` 加 `λ_plan` 与混合分布 CE；`corpus.py` 加
 `bag(y)` 与同答案配对挖掘。E1 优先，因为它正补检索记忆实验里最弱的一环。
-冒烟脚本：`e7/smoke/copy_memory.py`（`--mode copy` vs `--mode lm`）、
-`e7/smoke/retrieval_hit.py`（检索自命中与样例）。
+冒烟脚本：`blm/smoke/copy_memory.py`（`--mode copy` vs `--mode lm`）、
+`blm/smoke/retrieval_hit.py`（检索自命中与样例）。
 
 E1 冒烟（1.46M / 2000 训练样本 / 自检索整段复制）只验证"指针能学"：
 
@@ -771,7 +771,7 @@ span 字占目标 43.6%。样本 `<bos><u>Q1<a>A1<eos><u>Q2<a>A2<eos>`，检索�
 
 #### 20.6.3 混训验证与检索阈值实测（1.46M，本地 CPU，1200 步）
 
-`e7/smoke/mix_chat.py` 用同一条数据流对比两种采样（bs=8：重构 4 + 普通 2 + 语料 2）：
+`blm/smoke/mix_chat.py` 用同一条数据流对比两种采样（bs=8：重构 4 + 普通 2 + 语料 2）：
 
 | 采样 | 普通前缀 CE（留出） | 普通模式首字 | 重构 span / free |
 |---|---|---|---|
@@ -838,8 +838,8 @@ E1b 的 `_rec_sample` 原来用 `align[p] = src_start + si + d` 直接拿字符�
 - `build_corpus` 按 `vocab.encode` 编码（字符级走快速路径），vocab < 65536 时
   存 **uint16**，体积减半；
 - `iter_texts` 兼容 `{"text"}` / `{"conversations"}` / `{"question","answer"}` 三种；
-- 修复 `eval` 打印的 step 取错路径的问题（之前固定读 `e7/artifacts/ckpt.pt`，
-  用 `E7_ARTIFACTS` 时会显示别的模型的 step）。
+- 修复 `eval` 打印的 step 取错路径的问题（之前固定读 `blm/artifacts/ckpt.pt`，
+  用 `BLM_ARTIFACTS` 时会显示别的模型的 step）。
 
 ### 21.5 单测（本地，真实 my.jsonl）
 

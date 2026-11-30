@@ -3,13 +3,13 @@
 
 任务：`<bos><u>Q<a>RET<eos><u>Q<a>GOLD<eos>`，只学第二轮 GOLD；
 数据来自 `artifacts/dialogues_mem.pt`，先跑
-`python -m e7.run prep --dialogues-only --memory`。
+`python -m blm.run prep --dialogues-only --memory`。
 
 指标：留出问法上的逐字 token/首字准确率、门控均值、贪心逐字命中。
 冒烟只训表达损失（不含 role/conf/mem 辅助项），用来隔离复制机制。
 
-python -m e7.smoke.copy_memory --mode lm   --steps 3000
-python -m e7.smoke.copy_memory --mode copy --steps 3000
+python -m blm.smoke.copy_memory --mode lm   --steps 3000
+python -m blm.smoke.copy_memory --mode copy --steps 3000
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def greedy(model: BrainNet, prompt: list[int], use_copy: bool,
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="e7 复制/表达冒烟")
+    ap = argparse.ArgumentParser(description="blm 复制/表达冒烟")
     ap.add_argument("--mode", choices=["copy", "lm"], default="copy")
     ap.add_argument("--steps", type=int, default=3000)
     ap.add_argument("--bs", type=int, default=8)

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """外部事实记忆冒烟：索引规模、自检索 top1 命中率、几个样例检索。
 
-python -m e7.smoke.retrieval_hit
+python -m blm.smoke.retrieval_hit
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from ..net.retrieval import RetrievalMemory
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="e7 检索冒烟")
+    ap = argparse.ArgumentParser(description="blm 检索冒烟")
     ap.add_argument("--samples", type=int, default=200)
     ap.add_argument("--max-answer", type=int, default=60)
     ap.add_argument("--seed", type=int, default=0)

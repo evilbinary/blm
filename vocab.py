@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""e7 词表：字符级（默认）与 BPE 两套实现，接口一致。"""
+"""blm 词表：字符级（默认）与 BPE 两套实现，接口一致。"""
 from __future__ import annotations
 
 import json
