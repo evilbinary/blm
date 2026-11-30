@@ -69,6 +69,7 @@ class BrainNet(nn.Module):
 
     def forward(self, idx: torch.Tensor) -> dict:
         h = self.perception(idx)
+        ab = getattr(self, "ablate", ())
         last_m = None
         beta = None
         for i, blk in enumerate(self.blocks):
@@ -77,16 +78,25 @@ class BrainNet(nn.Module):
                 # 多层共享：只读一次，后续混合点复用同一份读出
                 if not (self.cfg.mix_share and last_m is not None):
                     last_m, beta = self.memory(h)  # 用当前层隐状态读记忆
-                h = h + self.film_m(last_m)        # 状态留到全局算，这里只交错记忆
+                if "memory" not in ab:
+                    h = h + self.film_m(last_m)    # 状态留到全局算，这里只交错记忆
         r = self.reference(h)
+        if "reference" in ab:
+            r = torch.zeros_like(r)
         s = self.state(h, r)
+        if "state" in ab:
+            s = torch.zeros_like(s)
         if last_m is None:                         # 旧行为：一次性读记忆
             last_m, beta = self.memory(s)
-            h = h + self.film_s(s) + self.film_m(last_m)
+            h = h + self.film_s(s)
+            if "memory" not in ab:
+                h = h + self.film_m(last_m)
         else:                                      # 交错模式：状态全局调制一次
             h = h + self.film_s(s)
         h_ctx = h                             # 输入侧隐状态，供指针复制
         copy_attn, gate = self.copy_head(h, h_ctx)
+        if "copy" in ab:
+            gate = torch.zeros_like(gate)      # 关掉复制：只剩纯生成
         return {
             "logits": self.lm(h),
             "role": self.policy(h),

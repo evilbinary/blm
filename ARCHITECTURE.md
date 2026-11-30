@@ -984,6 +984,72 @@ python -m blm.run train --stage joint --memory \
     --d 512 --n-layer 8 --n-head 8 --ctx 512 --mix-every 2 --resume ...
 ```
 
+## 24. 模块有效性探针：逐个关掉功能模块看 CE 变化
+
+### 24.1 方法
+
+§2 的公式"有用"必须能被证伪。最小成本的做法是**依赖度探针**：拿一个已训练好的
+ckpt，在真实对话批上逐个把模块输出置零，比较 teacher-forcing 的 CE/token。
+
+实现：`BrainNet.ablate`（运行时属性，默认空集），forward 里按名字置零：
+
+| 名字 | 置零对象 | 等价于 |
+|---|---|---|
+| `reference` | `r` | 关掉指代注意力 |
+| `state` | `s` | 关掉 GRU 对话状态 |
+| `memory` | `FiLM_m` 的注入 | 关掉语义记忆读出 |
+| `copy` | `gate` | 关掉指针复制，退化为纯生成 |
+
+### 24.2 结果（字符级 15M，d384/L6/ctx192，step 45000，8×bs8 真实对话批）
+
+| 条件 | CE/token | Δ | gate 均值 |
+|---|---|---|---|
+| base | 3.5797 | — | 0.0264 |
+| 关 `Memory` | 3.9103 | **+0.3306** | 0.0599 |
+| 关 `State` | 4.1422 | **+0.5625** | 0.0157 |
+| 关 `Copy` | 3.6205 | +0.0408 | 0.0000 |
+| 关 `Reference` | 5.7635 | **+2.1838** | 0.0436 |
+
+批内噪声约 ±0.01，故 0.33 / 0.56 / 2.18 显著，0.04 处于边界。
+
+### 24.3 结论
+
+1. **`Reference` 贡献最大但不独立**：`r` 是 `State` 的输入，关掉 `r` 会让 `s` 一起变，
+   所以 +2.18 里含 `State` 的损失，只能作上界看。
+2. **`State`（GRU）有独立贡献 +0.56**，不是装饰——补上了此前"从未消融"的空白。
+3. **`Memory` 有独立贡献 +0.33**，且关掉后 `gate` 从 0.026 升到 0.060：
+   **记忆与复制互相补偿**，两者不是冗余。
+4. **`Copy` 仅 +0.04**，但这个 ckpt 的 `gate` 只有 0.026（几乎关闭），
+   说明"复制能力未被激活"，不等于"机制无效"。判定复制价值必须先有
+   `--reconstruct` / `--memory` 训练把门控打开，再看专名/数字类 token 的命中率。
+
+### 24.4 边界
+
+- 这是**依赖度**（关掉后掉多少），不是**训练价值**（加了它训练后是否更好）。
+  后者需要 4 组从头训练 × 同等 token 预算 × 多 seed 的对照。
+- 单一 ckpt、8 个批次的估计，只能区分"数量级差异"，不能分辨 0.02 级别的差别。
+- `--memory` / `--reconstruct` 未训练的 ckpt 上，`Memory`/`Copy` 的数字会被低估。
+- BPE 46M 模型（19 万对话、ctx512）尚未测，结论可能要更新。
+
+### 24.5 复现
+
+```python
+ck = torch.load(os.path.join(ART, "ckpt.pt"), map_location="cpu", weights_only=False)
+model = BrainNet(Config(**ck["cfg"])).eval()
+load_state_compat(model, ck["state"])
+samples = torch.load(os.path.join(ART, "dialogues.pt"), weights_only=False)[:3000]
+batches = [train._dialogue_batch(samples, cfg.ctx, 8) for _ in range(8)]
+for arm in ((), ("memory",), ("state",), ("copy",), ("reference",)):
+    model.ablate = set(arm)
+    # 统计 mask 加权 CE 与 gate 均值
+```
+
+### 24.6 下一步
+
+- 固化成 `blm.run probe --ablate memory,state,copy,reference`；
+- 在远端 BPE/46M ckpt 上重测（它练过 19 万对话，`gate` 可能已打开）；
+- 若要把结论升级为"训练价值"，再做 4 组 × 3k 步的对照。
+
 
 
 
