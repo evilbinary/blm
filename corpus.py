@@ -379,10 +379,10 @@ def build_dialogues(vocab: Vocab, ctx: int,
 
             if len(ids) < 3:
                 continue
-            x = np.asarray(ids[:-1], dtype=np.int64)
-            y = np.asarray(ids[1:], dtype=np.int64)
+            x = np.asarray(ids[:-1], dtype=np.int32)
+            y = np.asarray(ids[1:], dtype=np.int32)
             lm_mask = np.asarray(lm[1:], dtype=np.float32)
-            role_arr = np.asarray(role[1:], dtype=np.int64)
+            role_arr = np.asarray(role[1:], dtype=np.int32)
 
             if len(x) > ctx:
                 x, y, lm_mask, role_arr = (a[-ctx:] for a in (x, y, lm_mask, role_arr))
@@ -448,10 +448,10 @@ def build_memory_dialogues(vocab: Vocab, ctx: int, path: str | None = None,
             if len(ids) - 1 > ctx:
                 continue
             samples.append({
-                "x": np.asarray(ids[:-1], dtype=np.int64),
-                "y": np.asarray(ids[1:], dtype=np.int64),
+                "x": np.asarray(ids[:-1], dtype=np.int32),
+                "y": np.asarray(ids[1:], dtype=np.int32),
                 "lm": np.asarray(lm[1:], dtype=np.float32),
-                "role": np.asarray(role[1:], dtype=np.int64),
+                "role": np.asarray(role[1:], dtype=np.int32),
         })
         if lo and lo % 20000 == 0:
             print(f"[memory] 已处理 {lo}/{len(pairs)} 对 -> {len(samples)} 样本",
@@ -616,10 +616,10 @@ def _rec_sample(vocab: Vocab, ctx: int, q1: str, a1: str, q2: str, a2: str,
         if lm[p + 1] > 0 and gtg[p] < 0:
             gtg[p] = 0.0                         # 目标里其余位置不该逐字抄
     return {
-        "x": np.asarray(ids[:-1], dtype=np.int64),
-        "y": np.asarray(ids[1:], dtype=np.int64),
+        "x": np.asarray(ids[:-1], dtype=np.int32),
+        "y": np.asarray(ids[1:], dtype=np.int32),
         "lm": np.asarray(lm[1:], dtype=np.float32),
-        "role": np.asarray(role[1:], dtype=np.int64),
+        "role": np.asarray(role[1:], dtype=np.int32),
         "align": align,
         "gt_gate": gtg,
         "src": a1,
