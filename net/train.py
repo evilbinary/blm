@@ -247,7 +247,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
           small: bool = False, resume: bool = False, seed: int = 0,
           save_every: int = 200, big: bool = False,
           memory: bool = False, reconstruct: bool = False,
-          shape: dict | None = None) -> None:
+          shape: dict | None = None, corpus_ratio: float = 0.5) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
@@ -314,9 +314,10 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
             total, stats = _step_loss(model, x, y, m, r)
             stats["bpc"] = stats["lm"] / 0.6931
         else:
-            half = max(1, bs // 2)
+            n_corpus = max(1, min(bs - 1, int(round(bs * corpus_ratio))))
+            half = bs - n_corpus               # 对话批条数
             if reconstruct:
-                n_plain = max(1, bs // 4)
+                n_plain = max(1, half // 2)
                 xd, yd, md, rd, ad, gd = _dialogue_batch(
                     samples, cfg.ctx, max(1, half - n_plain), align=True)
                 td, sd = _step_loss(model, xd, yd, md, rd,
