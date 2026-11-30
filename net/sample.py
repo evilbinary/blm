@@ -132,6 +132,9 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
          top_k: int = 40, top_p: float = 0.9, rep_penalty: float = 1.3,
          no_repeat: int = 3, memory: bool = False) -> None:
     model, vocab = load_model(ckpt)
+    vpath = os.path.join(ART, "vocab.json")
+    print(f"[e7] ckpt={ckpt_path(ckpt)}")
+    print(f"[e7] vocab={vpath} ({len(vocab)} tokens, {getattr(vocab, 'kind', 'char')})")
     mem = build_retrieval() if memory else None
     print(f"[e7] 功能链对话 | d={model.cfg.d} L={model.cfg.n_layer} "
           f"ctx={model.cfg.ctx} | 阶段={model.stage or '未知'} | "

@@ -32,7 +32,7 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
     model, vocab = load_model(ckpt)
     path = ckpt_path(ckpt)
     ck = torch.load(path, map_location="cpu", weights_only=False)
-    print(f"[eval] ckpt step={ck.get('step')} stage={ck.get('stage') or '未知'} "
+    print(f"[eval] ckpt={path} step={ck.get('step')} stage={ck.get('stage') or '未知'} "
           f"mode={'memory' if memory else 'plain'}")
     if ck.get("stage") not in ("joint",):
         print("[warn] 该 ckpt 没经过 joint 对话训练，下面只是语料续写，不代表对话能力")
