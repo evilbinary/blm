@@ -30,12 +30,14 @@ PROMPTS = [
 
 
 def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
-        memory: bool = False, n_mem: int = 6) -> None:
+        memory: bool = False, n_mem: int = 6, top_k: int = 40,
+        rep_penalty: float = 1.3, no_repeat: int = 3) -> None:
     model, vocab = load_model(ckpt)
     path = ckpt_path(ckpt)
     ck = torch.load(path, map_location="cpu", weights_only=False)
     print(f"[eval] ckpt={path} step={ck.get('step')} stage={ck.get('stage') or '未知'} "
-          f"mode={'memory' if memory else 'plain'}")
+          f"mode={'memory' if memory else 'plain'} "
+          f"decode={_decode_desc(temp, top_k, rep_penalty, no_repeat)}")
     if ck.get("stage") not in ("joint",):
         print("[warn] 该 ckpt 没经过 joint 对话训练，下面只是语料续写，不代表对话能力")
 
@@ -49,7 +51,7 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
             prefix, ret = retrieval_prefix(vocab, mem, q)
             new, conf = reply(model, vocab,
                               [BOS, *prefix, U, *vocab.encode(q), A],
-                              max_new, temp)
+                              max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
             out = vocab.decode(new).strip()
             gold = gold.strip()
             r_gold, r_ret = _norm(gold), _norm(ret or "")
@@ -69,7 +71,7 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
             prefix, ret = retrieval_prefix(vocab, mem, q)
             new, conf = reply(model, vocab,
                               [BOS, *prefix, U, *vocab.encode(q), A],
-                              max_new, temp)
+                              max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
             print(f"你: {q}")
             print(f"记: {ret if ret else '无命中'}")
             print(f"它: {vocab.decode(new)}")
@@ -77,10 +79,19 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
         return
 
     for q in PROMPTS:
-        new, conf = reply(model, vocab, [BOS, U, *vocab.encode(q), A], max_new, temp)
+        new, conf = reply(model, vocab, [BOS, U, *vocab.encode(q), A], max_new,
+                          temp, top_k, 0.9, rep_penalty, no_repeat)
         print(f"你: {q}")
         print(f"它: {vocab.decode(new)}")
         print(f"    (置信={conf:.2f})")
+
+
+def _decode_desc(temp: float, top_k: int, rep_penalty: float,
+                 no_repeat: int) -> str:
+    """把解码参数打在一行里：复述/记忆类结论必须能看出是不是贪心。"""
+    greedy = temp <= 0.02 and top_k == 1 and rep_penalty == 1.0 and no_repeat == 0
+    return (f"{'greedy' if greedy else 'sample'} temp={temp:g} top_k={top_k} "
+            f"rep={rep_penalty:g} no_repeat={no_repeat}")
 
 
 def _norm(s: str) -> str:
@@ -145,12 +156,16 @@ def _strip_boiler(s: str) -> str:
 
 def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
               temp: float = 0.6, ckpt: str | None = None,
-              memory: bool = False, seed: int = 0) -> None:
+              memory: bool = False, seed: int = 0, top_k: int = 40,
+              rep_penalty: float = 1.3, no_repeat: int = 3) -> None:
     """在真实问答对上评估，输出可对比的五项指标。
 
     只用真实数据（`question/answer` 或 SFT 的 user→assistant 相邻轮），
     建议传一份**未参与训练**的 held-out 文件，否则分数会被记忆抬高。
     相关度与覆盖率都在剥掉开头套话后计算，避免"好的/当然"这类公共前缀虚高。
+
+    另外：`--greedy` 时（temp≈0 / top_k=1 / 关重复惩罚）测的是**记忆下限**；
+    默认采样配置会主动打散逐字复述，两套数字不能混着比。
     """
     model, vocab = load_model(ckpt)
     path = ckpt_path(ckpt)
@@ -162,13 +177,14 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
     pick = random.Random(seed).sample(pairs, min(n, len(pairs)))
     mem = build_retrieval(pairs) if memory else None
     print(f"[eval] ckpt={path} step={ck.get('step')} stage={ck.get('stage') or '未知'} "
-          f"pairs={pairs_path} n={len(pick)} mode={'memory' if memory else 'plain'}")
+          f"pairs={pairs_path} n={len(pick)} mode={'memory' if memory else 'plain'} "
+          f"decode={_decode_desc(temp, top_k, rep_penalty, no_repeat)}")
 
     rows = []
     for q, gold in pick:
         prefix = retrieval_prefix(vocab, mem, q)[0] if mem is not None else []
         new, conf = reply(model, vocab, [BOS, *prefix, U, *vocab.encode(q), A],
-                          max_new, temp)
+                          max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
         out = vocab.decode(new).strip()
         g = _norm(_strip_boiler(gold))
         o = _norm(_strip_boiler(out))
