@@ -13,7 +13,7 @@ from difflib import SequenceMatcher
 import torch
 
 from .. import corpus as C
-from ..vocab import A, BOS, U
+from ..vocab import A, BOS, EOS, U
 from .sample import (build_retrieval, ckpt_path, load_memory_pairs, load_model, reply,
                      retrieval_prefix)
 
@@ -160,7 +160,8 @@ def _strip_boiler(s: str) -> str:
 def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
               temp: float = 0.6, ckpt: str | None = None,
               memory: bool = False, seed: int = 0, top_k: int = 40,
-              rep_penalty: float = 1.3, no_repeat: int = 3) -> None:
+              rep_penalty: float = 1.3, no_repeat: int = 3,
+              turns: int = 1) -> None:
     """在真实问答对上评估，输出可对比的五项指标。
 
     只用真实数据（`question/answer` 或 SFT 的 user→assistant 相邻轮），
@@ -177,17 +178,30 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
     if not pairs:
         print(f"[eval] {pairs_path} 里没有可用的问答对")
         return
-    pick = random.Random(seed).sample(pairs, min(n, len(pairs)))
+    pick = random.Random(seed).sample(range(len(pairs)),
+                                      min(n, len(pairs)))
     mem = build_retrieval(pairs) if memory else None
     print(f"[eval] ckpt={path} step={ck.get('step')} stage={ck.get('stage') or '未知'} "
           f"pairs={pairs_path} n={len(pick)} mode={'memory' if memory else 'plain'} "
+          f"turns={turns} "
           f"decode={_decode_desc(temp, top_k, rep_penalty, no_repeat)}")
 
     rows = []
-    for q, gold in pick:
+    for i in pick:
+        q, gold = pairs[i]
+        hist: list[int] = []
+        if turns > 1:
+            # 用文件里紧邻的前 turns-1 组问答拼历史（文件是平铺的，历史为合成上下文，
+            # 只用于检验"带历史提问"是否比单轮更容易跑偏，不代表真实会话）
+            for j in range(max(0, i - (turns - 1)), i):
+                qj, aj = pairs[j]
+                hist += [U, *vocab.encode(qj), A, *vocab.encode(aj), EOS]
         prefix = retrieval_prefix(vocab, mem, q)[0] if mem is not None else []
-        new, conf, cmin = reply(model, vocab, [BOS, *prefix, U, *vocab.encode(q), A],
-                          max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
+        ids = [BOS, *prefix, *hist, U, *vocab.encode(q), A]
+        ids = ids[C.tail_at_turn(ids, model.cfg.ctx):]
+        new, conf, cmin = reply(model, vocab, ids,
+                                max_new, temp, top_k, 0.9, rep_penalty,
+                                no_repeat)
         out = vocab.decode(new).strip()
         g = _norm(_strip_boiler(gold))
         o = _norm(_strip_boiler(out))

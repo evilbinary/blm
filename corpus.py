@@ -349,6 +349,21 @@ def load_conversations(path: str | None = None,
     return load_myqa(path=path, **kw)
 
 
+def tail_at_turn(ids: list[int], ctx: int) -> int:
+    """尾部截断的起点：优先落在 <bos>/<u> 轮次边界，找不到再退回机械截断。
+
+    多轮直接 `[-ctx:]` 会切在句子中间：样本可能以"没有 <u> 的问题片段"或
+    "没有 <a> 的回答片段"开头，训练时逼模型凭空续写、推理时上下文畸形。
+    """
+    if len(ids) <= ctx:
+        return 0
+    start = len(ids) - ctx
+    pos = start
+    while pos < len(ids) - 1 and ids[pos] not in (BOS, U):
+        pos += 1
+    return pos if pos < len(ids) - 1 else start
+
+
 def build_dialogues(vocab: Vocab, ctx: int,
                     path: str | None = None,
                     max_dialogues: int = MYQA_MAX,
@@ -390,13 +405,16 @@ def build_dialogues(vocab: Vocab, ctx: int,
 
             if len(ids) < 3:
                 continue
+            if len(ids) - 1 > ctx:          # 按轮次边界保留尾部，避免切在句子中间
+                cut = tail_at_turn(ids, ctx)
+                if ids[cut] not in (BOS, U):
+                    continue                # 窗口里没有轮次边界（整段是半截回答）：丢掉
+                ids, role, lm = ids[cut:], role[cut:], lm[cut:]
             x = np.asarray(ids[:-1], dtype=np.int32)
             y = np.asarray(ids[1:], dtype=np.int32)
             lm_mask = np.asarray(lm[1:], dtype=np.float32)
             role_arr = np.asarray(role[1:], dtype=np.int32)
 
-            if len(x) > ctx:
-                x, y, lm_mask, role_arr = (a[-ctx:] for a in (x, y, lm_mask, role_arr))
             if lm_mask.sum() == 0:
                 continue
             samples.append({"x": x, "y": y, "lm": lm_mask, "role": role_arr})

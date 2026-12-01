@@ -76,6 +76,7 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
     """
     with torch.no_grad():
         ids = list(history)[-model.cfg.ctx:]
+        base = len(ids)                  # 历史长度：之后的才是本轮生成
         dev = next(model.parameters()).device
         conf = 0.0
         confs: list[float] = []          # 每个已生成 token 的置信，末尾取平均
@@ -93,10 +94,15 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                 logits[t] = float("-inf")
             if n_gen < min_new:
                 logits[EOS] = float("-inf")
+            # 重复惩罚只看"本轮生成"：历史里必然有旧 <eos>/旧问句，
+            # 算进去会压低 EOS（越聊越长）并惩罚掉用户刚说过的关键词。
+            gen_ids = ids[base:]
             if rep_penalty and rep_penalty != 1.0:
-                for t in set(ids[-model.cfg.ctx:]):
+                for t in set(gen_ids):
                     logits[t] = logits[t] / rep_penalty if logits[t] > 0 \
                         else logits[t] * rep_penalty
+            # 禁重复仍扫**全序列**：它防的是"整段复读"，跨轮重复同样是循环，
+            # 只看本轮会放过"把上一轮答案原样再答一遍"。
             if no_repeat and len(ids) >= no_repeat:
                 prefix = tuple(ids[-(no_repeat - 1):])
                 for i in range(len(ids) - no_repeat + 1):
@@ -111,6 +117,7 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                 for t in (PAD, UNK, BOS, EOS, U, A):
                     pcopy[t] = 0.0
                 probs = gate * pcopy + (1.0 - gate) * probs
+            fallback = probs.clone()      # 过滤前的分布，用于兜底
             if top_k:
                 v, idx = torch.topk(probs, min(top_k, probs.numel()))
                 keep = torch.zeros_like(probs)
@@ -121,7 +128,17 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                 sp[torch.cumsum(sp, 0) - sp > top_p] = 0.0
                 probs = torch.zeros_like(probs)
                 probs[si] = sp
-            probs = probs / probs.sum().clamp_min(1e-9)
+            total = probs.sum()
+            if not torch.isfinite(total) or total <= 0:
+                # top_k/top_p/no_repeat 极端情况会把候选全禁掉，回退到过滤前分布
+                probs, total = fallback, fallback.sum()
+                if not torch.isfinite(total) or total <= 0:
+                    # 仍然非法（全 -inf）：退到"非特殊 token 均匀"做最后兜底
+                    probs = torch.ones_like(probs)
+                    for t in (PAD, UNK, BOS, EOS, U, A):
+                        probs[t] = 0.0
+                    total = probs.sum()
+            probs = probs / total.clamp_min(1e-9)
             tok = int(torch.multinomial(probs, 1))
             if tok == EOS:
                 return _conf_stat(confs, conf)
@@ -162,6 +179,43 @@ def reply(model: BrainNet, vocab: Vocab, history: list[int],
 REFUSE_TEXT = "我不确定这个问题的答案；换个问法，或补充更多信息可能更好。"
 
 
+def _gen_once(model: BrainNet, vocab: Vocab, history: list[int],
+              max_new: int, temp: float, top_k: int, top_p: float,
+              rep_penalty: float, no_repeat: int,
+              stream: bool = True) -> tuple[list[int], float, float, float, float]:
+    """生成一轮回答：返回 (tokens, 平均置信, 最小置信, 首字耗时, 总耗时)。
+
+    全局只保留这一份生成实现。`stream=True` 边生成边打印（正常对话）；
+    `stream=False` 先攒完再打印（拒答要先看完整句置信才能决定怎么说）。
+    """
+    new: list[int] = []
+    printed = 0
+    conf, cmin = 0.0, 0.0
+    t0 = time.perf_counter()
+    t_first = 0.0
+    gen = stream_reply(model, vocab, history, max_new, temp, top_k,
+                       top_p, rep_penalty, no_repeat)
+    while True:
+        try:
+            tok = next(gen)
+        except StopIteration as e:
+            conf, cmin = e.value or (0.0, 0.0)
+            break
+        if not new:
+            t_first = time.perf_counter() - t0
+        new.append(tok)
+        if stream:
+            # BPE 单 token 可能是半个 UTF-8 字符：整体解码再去掉末尾未完成的
+            # 替换符，只打印新增部分，避免出现 �
+            text = vocab.decode(new)
+            if text.endswith("\ufffd"):
+                text = text[:-1]
+            if len(text) > printed:
+                print(text[printed:], end="", flush=True)
+                printed = len(text)
+    return new, conf, cmin, t_first, time.perf_counter() - t0
+
+
 def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
          top_k: int = 40, top_p: float = 0.9, rep_penalty: float = 1.3,
          no_repeat: int = 3, memory: bool = False,
@@ -178,6 +232,8 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
     if getattr(model, "stage", "") not in ("joint",):
         print("[warn] 该 ckpt 没经过 joint 对话训练，输出会是语料续写"
               "（HTML/代码/说明文模板）；先跑 train --stage joint 再来 chat")
+    if memory and multi_turn:
+        print("[warn] --memory 下每轮都会重置历史，--multi-turn 不生效")
     history: list[int] = [BOS]
     while True:
         try:
@@ -196,57 +252,30 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
         elif not multi_turn:
             history = [BOS]                   # 默认单轮：训练样本 99.8% 是单轮
         history += [U, *vocab.encode(line), A]
-        new: list[int] = []
-        printed = 0
-        conf, cmin = 0.0, 0.0
-        t0 = time.perf_counter()
-        t_first = 0.0
         hit = mem is not None and bool(ret)
-        if refuse > 0 and not hit:
-            # 只在“检索无命中”时才谈敢不敢答：有命中时答案是抄来的，不该拒。
-            # 阈值用 min 而非平均——min 反映最没把握的那一步，区分度更好。
-            new, conf, cmin = reply(model, vocab, history, max_new, temp,
-                                    top_k, top_p, rep_penalty, no_repeat)
-            dt = time.perf_counter() - t0
-            if cmin < refuse:
-                print(f"它: {REFUSE_TEXT}")
-                print(f"    (拒答 min={cmin:.2f} < {refuse:.2f}；"
-                      f"模型原本想答「{vocab.decode(new)[:20]}」)")
-            else:
+        need_check = refuse > 0 and not hit    # 有检索命中时答案是抄来的，不该拒答
+        if not need_check:
+            print("它: ", end="", flush=True)
+        new, conf, cmin, t_first, dt = _gen_once(
+            model, vocab, history, max_new, temp, top_k, top_p,
+            rep_penalty, no_repeat, stream=not need_check)
+        if need_check and cmin < refuse:
+            # 阈值用 min 而非平均——min 反映最没把握的那一步，区分度更好
+            print(f"它: {REFUSE_TEXT}")
+            print(f"    (拒答 min={cmin:.2f} < {refuse:.2f}；"
+                  f"模型原本想答「{vocab.decode(new)[:20]}」)")
+            shown = [*vocab.encode(REFUSE_TEXT), EOS]
+        else:
+            if need_check:
                 print(f"它: {vocab.decode(new)}")
-                print(f"    (整句置信={conf:.2f}(min {cmin:.2f}), "
-                      f"tokens={len(new)}, {dt:.2f}s)")
-            if multi_turn:
-                history += new + [EOS]
-                history = history[-model.cfg.ctx:]
-            continue
-        print("它: ", end="", flush=True)
-        gen = stream_reply(model, vocab, history, max_new, temp, top_k,
-                           top_p, rep_penalty, no_repeat)
-        while True:
-            try:
-                tok = next(gen)
-            except StopIteration as e:
-                conf, cmin = e.value or (0.0, 0.0)
-                break
-            if not new:
-                t_first = time.perf_counter() - t0
-            new.append(tok)
-            # BPE 单 token 可能是半个 UTF-8 字符：整体解码再去掉末尾未完成的
-            # 替换符，只打印新增部分，避免出现 �
-            text = vocab.decode(new)
-            if text.endswith("\ufffd"):
-                text = text[:-1]
-            if len(text) > printed:
-                print(text[printed:], end="", flush=True)
-                printed = len(text)
-        dt = time.perf_counter() - t0
-        print()
+            else:
+                print()                        # 流式输出已打印正文，这里换行
+            n = len(new)
+            speed = n / max(dt, 1e-9)
+            ms = dt / max(n, 1) * 1000
+            print(f"    (整句置信={conf:.2f}(min {cmin:.2f}), tokens={n}, {dt:.2f}s, "
+                  f"{speed:.1f} tok/s, {ms:.0f} ms/token, 首字={t_first:.2f}s)")
+            shown = [*new, EOS]
         if multi_turn:
-            history += new + [EOS]
-            history = history[-model.cfg.ctx:]
-        n = len(new)
-        speed = n / max(dt, 1e-9)
-        ms = dt / max(n, 1) * 1000
-        print(f"    (整句置信={conf:.2f}(min {cmin:.2f}), tokens={n}, {dt:.2f}s, "
-              f"{speed:.1f} tok/s, {ms:.0f} ms/token, 首字={t_first:.2f}s)")
+            history += shown                   # 写回"用户实际看到的那句"
+            history = history[C.tail_at_turn(history, model.cfg.ctx):]

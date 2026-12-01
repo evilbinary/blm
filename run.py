@@ -89,6 +89,8 @@ def main() -> None:
                     help="真实问答文件（建议 held-out）：输出相关性/命中率等指标")
     pe.add_argument("--n", type=int, default=200,
                     help="--pairs 时抽样条数")
+    pe.add_argument("--turns", type=int, default=1,
+                    help="多轮评估：用文件里紧邻的前 N-1 组问答拼历史（1=单轮）")
     pe.add_argument("--greedy", action="store_true",
                     help="贪心解码（temp≈0 / top_k=1 / 关重复惩罚），测“逐字复述/记忆”")
     pe.add_argument("--top-k", type=int, default=40,
@@ -125,7 +127,7 @@ def main() -> None:
         if a.pairs:
             evaluator.pairs_run(a.pairs, a.n, a.max_new, temp, a.ckpt,
                                 a.memory, top_k=top_k, rep_penalty=rp,
-                                no_repeat=nr)
+                                no_repeat=nr, turns=a.turns)
         else:
             evaluator.run(a.max_new, temp, a.ckpt, a.memory, a.n_mem,
                           top_k, rp, nr)
