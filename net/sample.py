@@ -104,6 +104,9 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
             if gate > 1e-4:               # 复制门控：混合指针分布
                 pcopy = torch.zeros_like(probs)
                 pcopy.scatter_add_(0, x[0], res["copy_attn"][0, -1])
+                # 指针不该吐出特殊 token（否则会混进 <bos>/<u>，解码成空回复）
+                for t in (PAD, UNK, BOS, EOS, U, A):
+                    pcopy[t] = 0.0
                 probs = gate * pcopy + (1.0 - gate) * probs
             if top_k:
                 v, idx = torch.topk(probs, min(top_k, probs.numel()))

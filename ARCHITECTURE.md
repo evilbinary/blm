@@ -1050,6 +1050,49 @@ for arm in ((), ("memory",), ("state",), ("copy",), ("reference",)):
 - 在远端 BPE/46M ckpt 上重测（它练过 19 万对话，`gate` 可能已打开）；
 - 若要把结论升级为"训练价值"，再做 4 组 × 3k 步的对照。
 
+## 25. 贪心评估（`eval --greedy`）
+
+### 25.1 为什么要加
+
+`eval` 原先固定走 `reply(..., max_new, temp)`，其余解码参数吃默认值
+（`top_k=40`、`top_p=0.9`、`rep_penalty=1.3`、`no_repeat=3`）。后三项**专门反逐字复述**：
+重复惩罚把已出现 token 的 logits 除以 1.3，no-repeat 直接禁掉重复三元组，nucleus
+再按概率截断。用它测"训练集命中率"会系统性偏低——模型记住了也会被采样打散。
+所以"复述 0%"里有多少是没记住、有多少是被解码打散，之前无法区分。
+
+### 25.2 接口
+
+| 项 | 说明 |
+|---|---|
+| `eval --greedy` | 等价于 `--temp 0.01 --top-k 1 --rep-penalty 1.0 --no-repeat 0`（确定性解码） |
+| `--temp / --top-k / --rep-penalty / --no-repeat` | 可单独指定，便于做消融 |
+| 横幅 | 新增 `decode=greedy temp=… top_k=… rep=… no_repeat=…` |
+| 实现 | `_decode_desc()` 打印解码口径；`run()` / `pairs_run()` 把四个参数透传给 `reply()` |
+
+默认值不变（`temp` 由命令行的 `--temp` 决定，其余仍是 40 / 1.3 / 3），旧命令行为逐位一致。
+
+### 25.3 怎么用
+
+```bash
+# 记忆/复述：训练集子集 + 贪心
+python -m blm.run eval --pairs data/train_subset.jsonl --n 200 --greedy
+# 真实使用场景：默认采样
+python -m blm.run eval --pairs data/heldout.jsonl --n 200 --temp 0.5
+```
+
+读法：
+
+- **greedy 高、sample 低** ⇒ 参数里有记忆，瓶颈在解码/多样性，改生成策略而不是接着训练；
+- **两者都低** ⇒ 真没记住，才轮到加 epoch / 降正则 / 去冲突；
+- 两套数字**不能混着比**（同一 ckpt 上 greedy 与 sample 的"内容命中"不是同一口径）。
+
+### 25.4 边界
+
+- 贪心只测"最可能路径"，不代表采样时的平均质量；多样性与准确性要分开看。
+- `top_k=1` 下 `top_p` 不生效；`--greedy` 里 `no_repeat` 取 0，若想要"贪心 + 禁重复"
+  需显式传 `--rep-penalty 1.0 --no-repeat 3 --temp 0.01 --top-k 1`。
+- 本地 `artifacts_bpe/ckpt.pt` 是 3 步冒烟权重，只能验证链路（输出重复字属正常）。
+
 
 
 

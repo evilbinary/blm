@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from ..vocab import U
 from .modules import (
     Block,
     ConfidenceHead,
@@ -19,6 +20,23 @@ from .modules import (
     Reference,
     State,
 )
+
+
+def copy_allowed(idx: torch.Tensor) -> torch.Tensor:
+    """可复制位置：最后一个 `<u>`（当前用户问题）**之前**的 token。
+
+    当前问题本身不可被抄 —— 否则检索无命中时模型会去抄问题，退化成
+    "今天今天今天…"式复读。序列里没有 `<u>`（如冒烟用的合成样本）时
+    不过滤，保持旧行为。返回 (B,T) bool。
+    """
+    b, t = idx.shape
+    is_u = idx == U
+    rev = is_u.flip(-1).float().argmax(-1)
+    last_u = torch.where(is_u.any(-1), t - 1 - rev, torch.zeros_like(rev))
+    pos = torch.arange(t, device=idx.device).unsqueeze(0)
+    allowed = pos < last_u.unsqueeze(1)
+    return torch.where(is_u.any(-1, keepdim=True), allowed,
+                       torch.ones_like(allowed))
 
 
 @dataclass
@@ -37,6 +55,8 @@ class Config:
     mix_every: int = 0
     # 多层共享同一次记忆读出（只读一次，后续混合点复用结果）
     mix_share: bool = False
+    # 复制护栏：只允许抄"当前问题之前"的内容，且无历史可抄时强制关复制
+    copy_guard: bool = True
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -94,7 +114,12 @@ class BrainNet(nn.Module):
         else:                                      # 交错模式：状态全局调制一次
             h = h + self.film_s(s)
         h_ctx = h                             # 输入侧隐状态，供指针复制
-        copy_attn, gate = self.copy_head(h, h_ctx)
+        src = copy_allowed(idx) if self.cfg.copy_guard else None
+        copy_attn, gate = self.copy_head(h, h_ctx, src)
+        if src is not None:
+            # 没有可抄的历史（如检索未命中）→ 关掉复制，逼模型自己生成
+            usable = src.sum(-1) > 1
+            gate = gate * usable.unsqueeze(1).to(gate.dtype)
         if "copy" in ab:
             gate = torch.zeros_like(gate)      # 关掉复制：只剩纯生成
         return {

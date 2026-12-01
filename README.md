@@ -392,6 +392,19 @@ python -m blm.run eval --pairs data/heldout.jsonl --n 200 --temp 0.5 --memory
 
 注意：「内容命中」对很短的答案（如 5 个字）会偏乐观，比较不同模型时只看相对变化。
 
+### 贪心评估（`--greedy`）：把“记忆”和“采样”分开
+
+默认解码是 `temp 0.6 + top_k 40 + rep_penalty 1.3 + no_repeat 3`，这三个设置都会主动
+打散逐字输出——用它测“训练集复述率”会系统性偏低。测记忆必须贪心：
+
+```bash
+python -m blm.run eval --pairs data/train_subset.jsonl --n 200 --greedy --max-new 60
+# 等价于 --temp 0.01 --top-k 1 --rep-penalty 1.0 --no-repeat 0
+```
+
+横幅会打印 `decode=greedy/sample ...`，两套数字不能混着比。四个参数
+（`--temp/--top-k/--rep-penalty/--no-repeat`）也都能单独指定。
+
 ## 冒烟工具（`blm/smoke/`）
 
 ```bash

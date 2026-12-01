@@ -132,16 +132,30 @@ class CopyHead(nn.Module):
         nn.init.zeros_(self.gate.weight)
         nn.init.constant_(self.gate.bias, -4.0)
 
-    def forward(self, hq: torch.Tensor,
-                hk: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """hq: 表达侧 (B,T,d)（含 FiLM）；hk: 输入侧 (B,T,d)。"""
+    def forward(self, hq: torch.Tensor, hk: torch.Tensor,
+                src_mask: torch.Tensor | None = None
+                ) -> tuple[torch.Tensor, torch.Tensor]:
+        """hq: 表达侧 (B,T,d)（含 FiLM）；hk: 输入侧 (B,T,d)。
+
+        `src_mask` (B,T) bool：哪些**被抄位置**允许取用（True=可抄）。
+        None 时退化为旧行为（全序列可抄）。无可用源的行，指针整行为 0。
+        """
         q = self.q(hq)
         k = self.k(hk)
         t = q.size(1)
         scores = q @ k.transpose(1, 2) / math.sqrt(q.size(-1))
         causal = torch.triu(torch.ones(t, t, dtype=torch.bool,
                                        device=q.device), diagonal=1)
-        a = torch.softmax(scores.masked_fill(causal, float("-inf")), dim=-1)
+        scores = scores.masked_fill(causal, float("-inf"))
+        ok = None
+        if src_mask is not None:
+            scores = scores.masked_fill(~src_mask.unsqueeze(1).bool(),
+                                        float("-inf"))
+            ok = torch.isfinite(scores).any(-1, keepdim=True)
+            scores = torch.where(ok, scores, torch.zeros_like(scores))
+        a = torch.softmax(scores, dim=-1)
+        if ok is not None:
+            a = a * ok.to(a.dtype)
         ctx = a @ hk
         g = torch.sigmoid(self.gate(torch.cat([hq, ctx], dim=-1))).squeeze(-1)
         return a, g

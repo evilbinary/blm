@@ -81,6 +81,14 @@ def main() -> None:
                     help="真实问答文件（建议 held-out）：输出相关性/命中率等指标")
     pe.add_argument("--n", type=int, default=200,
                     help="--pairs 时抽样条数")
+    pe.add_argument("--greedy", action="store_true",
+                    help="贪心解码（temp≈0 / top_k=1 / 关重复惩罚），测“逐字复述/记忆”")
+    pe.add_argument("--top-k", type=int, default=40,
+                    help="采样截断（--greedy 时被覆盖为 1）")
+    pe.add_argument("--rep-penalty", type=float, default=1.3,
+                    help="重复惩罚（1.0=关；--greedy 时强制 1.0）")
+    pe.add_argument("--no-repeat", type=int, default=3,
+                    help="禁 n-gram 重复（0=关；--greedy 时强制 0）")
 
     a = p.parse_args()
     if a.cmd == "prep":
@@ -101,11 +109,17 @@ def main() -> None:
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory)
     elif a.cmd == "eval":
+        temp, top_k, rp, nr = a.temp, a.top_k, a.rep_penalty, a.no_repeat
+        if a.greedy:
+            # 复述/记忆必须用贪心：重复惩罚与 nucleus 会主动打散逐字输出
+            temp, top_k, rp, nr = 0.01, 1, 1.0, 0
         if a.pairs:
-            evaluator.pairs_run(a.pairs, a.n, a.max_new, a.temp, a.ckpt,
-                                a.memory)
+            evaluator.pairs_run(a.pairs, a.n, a.max_new, temp, a.ckpt,
+                                a.memory, top_k=top_k, rep_penalty=rp,
+                                no_repeat=nr)
         else:
-            evaluator.run(a.max_new, a.temp, a.ckpt, a.memory, a.n_mem)
+            evaluator.run(a.max_new, temp, a.ckpt, a.memory, a.n_mem,
+                          top_k, rp, nr)
     elif a.cmd == "info":
         for name in ("vocab.json", "corpus.npy", "dialogues.pt",
                      "dialogues_mem.pt", "dialogues_rec.pt", "ckpt.pt"):
