@@ -265,7 +265,7 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
     print(f"[blm] vocab={vpath} ({len(vocab)} tokens, {getattr(vocab, 'kind', 'char')})")
     mem = build_retrieval() if memory else None
     print(f"[blm] 功能链对话 | d={model.cfg.d} L={model.cfg.n_layer} "
-          f"ctx={model.cfg.ctx} | 阶段={model.stage or '未知'} | "
+          f"ctx={model.cfg.ctx} | 位置={'rope' if model.cfg.rope else 'abs'} | 阶段={model.stage or '未知'} | "
           f"记忆={'检索' if memory else '槽位'} | "
           f"轮次={'多轮' if (multi_turn and not memory) else '单轮'} | q 退出")
     if getattr(model, "stage", "") not in ("joint",):

@@ -318,6 +318,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     n_params = sum(q.numel() for q in model.parameters())
     print(f"[train] stage={stage} steps={steps} bs={bs} lr={lr} "
           f"d={cfg.d} L={cfg.n_layer} ctx={cfg.ctx} params={n_params/1e6:.2f}M "
+          f"位置={'rope' if cfg.rope else 'abs'} "
           f"device={device.type}")
 
     model.train()

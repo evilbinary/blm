@@ -36,6 +36,7 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
     path = ckpt_path(ckpt)
     ck = torch.load(path, map_location="cpu", weights_only=False)
     print(f"[eval] ckpt={path} step={ck.get('step')} stage={ck.get('stage') or '未知'} "
+          f"位置={'rope' if model.cfg.rope else 'abs'} "
           f"mode={'memory' if memory else 'plain'} "
           f"decode={_decode_desc(temp, top_k, rep_penalty, no_repeat)}")
     if ck.get("stage") not in ("joint",):

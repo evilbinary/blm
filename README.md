@@ -362,6 +362,64 @@ python -m blm.run eval --memory --n-mem 6 --temp 0.5   # 看"库内逐字命中 
 - **`--reconstruct` 会背样本**：1.7 万条重构样本几百步后 `lm_dlg≈0.03`，
   同时 `conf_acc≈conf_mean`（假校准）。要提升普通对话必须单独跑纯对话 joint。
 
+## RoPE 位置编码（`--rope`）
+
+默认仍是 GPT-2 式**学习式绝对位置**（`P[pos]`，`ctx` 行）。`--rope` 改成对 q/k 做旋转，
+去掉位置表，位置由**相对距离**决定。
+
+**为什么要开**：训练样本长度中位只有 42 token，位置表 `P[100..191]` 几乎没被训练过
+（停在初始化 std=0.02）。多轮对话序列必然 100+ token，那些位置等于没有编码。RoPE 让
+所有距离共享同一套频率参数，不存在"某个位置没训过"的盲区。
+
+**代价**：`perception.pos` 消失，旧权重无处安放，**必须从头训练**，不能 `--resume`。
+
+### 本地 RoPE 训练（独立目录，不覆盖已有模型）
+
+```bash
+# 1. 建独立产物目录（复制词表/语料/对话，保留原模型）
+mkdir -p blm/artifacts_rope
+cp blm/artifacts_bpe/{vocab.json,tokenizer.json,corpus.npy,dialogues.pt,*.meta.json} blm/artifacts_rope/
+
+export BLM_ARTIFACTS=e:/workspace/llm/blm/artifacts_rope
+export BLM_MYQA=e:/workspace/llm/blm/data/my.jsonl
+
+# 2. lm 预热（本次实测 0.8 s/步，12 核 CPU）
+python -m blm.run train --stage lm --steps 12000 --bs 8 --lr 3e-4 --ctx 192 --rope --save-every 1000
+
+# 3. joint（RoPE 保持一致）
+python -m blm.run train --stage joint --steps 2000 --bs 16 --lr 5e-5 --ctx 192 --rope --resume --memory
+
+# 4. 推理 / 评估
+python -m blm.run chat
+python -m blm.run eval --memory --n-mem 6 --greedy
+```
+
+本次本地训练的启动记录：
+
+```
+[train] stage=lm steps=12000 bs=8 lr=3e-4 d=256 L=4 ctx=192 rope=True device=cpu
+[0060/12000] lm=7.176  bpc=10.354  gate=0.281      # 随机初始化 bpc=12.97
+```
+
+### RoPE 的判据（不是"感觉更好"）
+
+| 指标 | 怎么看 |
+|---|---|
+| **位置分桶 CE** | 按答案 token 的绝对位置分桶 `[0,32) [32,64) [64,96) [96,192)`，若长位置 CE 不再显著高于短位置，说明位置表盲区已消除 |
+| 参数量 | 比绝对位置版少 `ctx×d`（本地 192×256=49,152） |
+| 相对性单测 | 同一向量在不同位置时 `q_m·k_n` 只依赖 `m-n`，极差应 ≈0（实测 1.9e-6） |
+
+### 远端 RoPE + ctx512（多轮前置条件）
+
+```bash
+python -m blm.run prep  --with-lccc 20000 --lccc-min-utt 3 --ctx 512 --bpe 32000
+python -m blm.run train --stage lm    --steps 20000 --bs 16 --lr 3e-4 --ctx 512 --rope
+python -m blm.run train --stage joint --steps 8000  --bs 16 --lr 1e-4 --ctx 512 --rope --resume --memory
+```
+
+注意：RoPE 只解决"长位置不被位置编码拖累"，**不产生多轮能力**；多轮仍然需要多轮样本
+占主导（见 §28.1 的实验：掺 6% 多轮数据无效）。
+
 ## 推理
 
 ```bash
