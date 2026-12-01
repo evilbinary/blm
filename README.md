@@ -299,8 +299,21 @@ nohup python -m blm.run train --stage joint --memory \
     --steps 4000 --bs 16 --lr 5e-5 --save-every 1000 \
     > $BLM_ARTIFACTS/joint_mem.log 2>&1 &
 ```
+### 6.多轮
 
-### 6. 验收
+```bash
+# 重建对话缓存（只动用对话，不碰语料/词表）
+python -m blm.run prep --dialogues-only --with-lccc 20000 --lccc-min-utt 3
+
+# 之后正常续训
+python -m blm.run train --stage joint --resume --steps 4000 --lr 5e-5
+
+python -m blm.run chat --multi-turn          # 多轮对话
+python -m blm.run prep --dialogues-only --with-lccc 20000 --lccc-min-utt 3
+
+```
+
+### 7. 验收
 
 ```bash
 # 用真实数据抽检（不要用 hi/你好 这类未出现在对话集里的输入）

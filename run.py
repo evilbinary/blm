@@ -31,6 +31,10 @@ def main() -> None:
                     help="对话样本上限，0=全量")
     pp.add_argument("--bpe-chars", type=int, default=50_000_000,
                     help="训练分词器时采样的字符数（全量会 OOM，5千万字足够 32k 词表）")
+    pp.add_argument("--with-lccc", type=int, nargs="?", const=20000, default=0,
+                    help="并入 LCCC 多轮对话（默认 20000 段；0=不并入）")
+    pp.add_argument("--lccc-min-utt", type=int, default=2,
+                    help="LCCC 最少发言段数；>=3 才是真多轮（2 段=一问一答）")
 
     pt = sub.add_parser("train", help="训练")
     pt.add_argument("--stage", choices=["lm", "joint"], default="lm")
@@ -67,6 +71,8 @@ def main() -> None:
     pc.add_argument("--ckpt", default=None)
     pc.add_argument("--memory", action="store_true",
                     help="推理前先检索外部库")
+    pc.add_argument("--multi-turn", action="store_true",
+                    help="保留历史做多轮（默认单轮：与训练分布一致）")
 
     sub.add_parser("info", help="查看产物")
     pe = sub.add_parser("eval", help="未见问法采样")
@@ -94,7 +100,7 @@ def main() -> None:
     if a.cmd == "prep":
         trainer.prep(a.max_chars, a.min_freq, a.dialogues_only, a.corpus_only,
                      a.memory, a.reconstruct, a.bpe, a.ctx, a.max_dialogues,
-                     a.bpe_chars)
+                     a.bpe_chars, a.with_lccc, a.lccc_min_utt)
     elif a.cmd == "train":
         shape = {k: v for k, v in (("d", a.d), ("n_layer", a.n_layer),
                                    ("n_head", a.n_head), ("ctx", a.ctx),
@@ -107,7 +113,7 @@ def main() -> None:
                       corpus_ratio=a.corpus_ratio)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
-                    a.rep_penalty, a.no_repeat, a.memory)
+                    a.rep_penalty, a.no_repeat, a.memory, a.multi_turn)
     elif a.cmd == "eval":
         temp, top_k, rp, nr = a.temp, a.top_k, a.rep_penalty, a.no_repeat
         if a.greedy:

@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from .. import corpus as C
-from ..vocab import Vocab
+from ..vocab import U, Vocab
 from .brain import (BrainNet, Config, conf_loss, intent_loss, lm_loss,
                     load_state_compat, role_loss)
 
@@ -61,7 +61,8 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
          dialogues_only: bool = False, corpus_only: bool = False,
          memory: bool = False, reconstruct: bool = False,
          bpe: int = 0, ctx: int = 192, max_dialogues: int = C.MYQA_MAX,
-         bpe_chars: int = 50_000_000) -> None:
+         bpe_chars: int = 50_000_000, lccc_max: int = 0,
+         lccc_min_utt: int = 2) -> None:
     os.makedirs(ART, exist_ok=True)
     p = _paths()
     if dialogues_only:
@@ -122,6 +123,10 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
                 break
         print(f"[prep] 读对话 {C.MYQA_SRC}", flush=True)
         convs = C.load_conversations()
+        if lccc_max:
+            lc = C.load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
+            print(f"[prep] 并入 LCCC 多轮 {len(lc)} 段", flush=True)
+            convs = convs + lc
         texts.extend(content for turns in convs for _, content in turns)
         print(f"[prep] 建词表（{len(texts)} 段，{seen} chars）", flush=True)
         vocab = Vocab.build(texts, min_freq=min_freq)
@@ -131,10 +136,13 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
 
     arr = C.build_corpus(vocab, max_chars=max_chars)
     np.save(p["corpus"], arr)
-    samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues)
+    samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
+                                lccc_max=lccc_max, lccc_min_utt=lccc_min_utt)
     _save_samples(samples, p["dialogues"], vocab, ctx)
+    multi = sum(1 for s in samples if int((s["x"] == U).sum()) >= 2)
     print(f"[prep] vocab={len(vocab)} corpus={len(arr)} tokens "
-          f"dialogues={len(samples)} ctx<={ctx}")
+          f"dialogues={len(samples)} ctx<={ctx} "
+          f"多轮={multi} ({multi / max(1, len(samples)) * 100:.1f}%)")
 
 
 def _cfg(vocab: Vocab, small: bool, n_intent: int, big: bool = False,

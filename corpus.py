@@ -212,11 +212,13 @@ def _lccc_keep(utts: list[str]) -> bool:
 
 
 def load_lccc(max_dialogues: int = LCCC_MAX,
-              dirpath: str = LCCC_DIR) -> list[list[tuple[str, str]]]:
+              dirpath: str = LCCC_DIR,
+              min_utt: int = LCCC_MIN_UTT) -> list[list[tuple[str, str]]]:
     """LCCC 真实多轮对话（已在仓库外预处理为逐字空格分隔，这里去掉空格）。
 
     每个文件每行是一个 utterance 列表，用户/助手交替。按 §14 口径过滤：
     1–4 轮、回复 5–50 字、去复读、去广告、精确去重；`max_dialogues` 计过滤后保留数。
+    `min_utt>=3` 时只留多段对话（2 段 = 一问一答，打包后仍是单轮）。
     """
     out: list[list[tuple[str, str]]] = []
     seen: set[tuple[str, ...]] = set()
@@ -234,7 +236,7 @@ def load_lccc(max_dialogues: int = LCCC_MAX,
                 except json.JSONDecodeError:
                     continue
                 utts = [t for t in utts if t]
-                if len(utts) < 2:
+                if len(utts) < max(2, min_utt):
                     continue
                 if len(utts) % 2:          # 末尾只有用户发言，丢掉
                     utts = utts[:-1]
@@ -349,16 +351,22 @@ def load_conversations(path: str | None = None,
 
 def build_dialogues(vocab: Vocab, ctx: int,
                     path: str | None = None,
-                    max_dialogues: int = MYQA_MAX) -> list[dict]:
+                    max_dialogues: int = MYQA_MAX,
+                    lccc_max: int = 0, lccc_min_utt: int = 2) -> list[dict]:
     """每段对话 -> x / y / lm_mask / role，已按 ctx 截断。
 
     role: 0=用户, 1=助手, 2=收尾(EOS), -100=不计（<bos>）。
     lm_mask: 1=要预测的部分（助手内容 + 收尾），与 role 解耦——
              收尾既要计入 LM（学会停句），又是独立角色类别。
+    lccc_max>0 时额外并入 LCCC 多轮对话（2–8 轮），让模型见过多轮上下文。
     """
     samples = []
     step = 2000                        # 分块批量编码，BPE 下快 5–10 倍且内存可控
     convs = load_conversations(path, max_dialogues=max_dialogues)
+    if lccc_max:
+        extra = load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
+        print(f"[dialogues] 并入 LCCC 多轮 {len(extra)} 段", flush=True)
+        convs = convs + extra
     for lo in range(0, len(convs), step):
         chunk = convs[lo:lo + step]
         enc = vocab.encode_batch([c for turns in chunk for _, c in turns])

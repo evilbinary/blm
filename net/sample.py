@@ -149,7 +149,8 @@ def reply(model: BrainNet, vocab: Vocab, history: list[int],
 
 def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
          top_k: int = 40, top_p: float = 0.9, rep_penalty: float = 1.3,
-         no_repeat: int = 3, memory: bool = False) -> None:
+         no_repeat: int = 3, memory: bool = False,
+         multi_turn: bool = False) -> None:
     model, vocab = load_model(ckpt)
     vpath = os.path.join(ART, "vocab.json")
     print(f"[blm] ckpt={ckpt_path(ckpt)}")
@@ -157,7 +158,8 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
     mem = build_retrieval() if memory else None
     print(f"[blm] 功能链对话 | d={model.cfg.d} L={model.cfg.n_layer} "
           f"ctx={model.cfg.ctx} | 阶段={model.stage or '未知'} | "
-          f"记忆={'检索' if memory else '槽位'} | q 退出")
+          f"记忆={'检索' if memory else '槽位'} | "
+          f"轮次={'多轮' if (multi_turn and not memory) else '单轮'} | q 退出")
     if getattr(model, "stage", "") not in ("joint",):
         print("[warn] 该 ckpt 没经过 joint 对话训练，输出会是语料续写"
               "（HTML/代码/说明文模板）；先跑 train --stage joint 再来 chat")
@@ -175,6 +177,8 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             prefix, ret = retrieval_prefix(vocab, mem, line)
             history = [BOS, *prefix]          # 检索模式下每轮重置，对齐训练分布
             print(f"    (检索: {ret if ret else '无命中'})")
+        elif not multi_turn:
+            history = [BOS]                   # 默认单轮：训练样本 99.8% 是单轮
         history += [U, *vocab.encode(line), A]
         new: list[int] = []
         printed = 0
@@ -203,8 +207,9 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
                 printed = len(text)
         dt = time.perf_counter() - t0
         print()
-        history += new + [EOS]
-        history = history[-model.cfg.ctx:]
+        if multi_turn:
+            history += new + [EOS]
+            history = history[-model.cfg.ctx:]
         n = len(new)
         speed = n / max(dt, 1e-9)
         ms = dt / max(n, 1) * 1000
