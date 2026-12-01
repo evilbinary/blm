@@ -84,9 +84,13 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
             print(f"[prep] memory dialogues={len(samples)} "
                   f"(vocab kept {len(vocab)}, ctx={ctx})")
             return
-        samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues)
+        samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
+                                    lccc_max=lccc_max,
+                                    lccc_min_utt=lccc_min_utt)
         _save_samples(samples, p["dialogues"], vocab, ctx)
-        print(f"[prep] dialogues={len(samples)} "
+        n_multi = sum(int((s["x"] == 4).sum()) >= 2 for s in samples)
+        print(f"[prep] dialogues={len(samples)} 多轮={n_multi} "
+              f"({n_multi / max(len(samples), 1):.1%}) "
               f"(vocab kept {len(vocab)}, ctx={ctx})")
         return
     if corpus_only:

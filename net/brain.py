@@ -55,6 +55,10 @@ class Config:
     mix_every: int = 0
     # 多层共享同一次记忆读出（只读一次，后续混合点复用结果）
     mix_share: bool = False
+    # 位置编码：False=学习式绝对位置（P[pos]，ctx 硬上限）；
+    # True=RoPE（旋转 q/k，位置由相对距离决定，无参数、可外推）。
+    # 开 RoPE 必须从头训练（旧 ckpt 的 perception.pos 无处安放）。
+    rope: bool = False
     # 复制护栏：只允许抄"当前问题之前"的内容，且无历史可抄时强制关复制
     copy_guard: bool = True
 
@@ -68,9 +72,11 @@ class BrainNet(nn.Module):
     def __init__(self, cfg: Config):
         super().__init__()
         self.cfg = cfg
-        self.perception = Perception(cfg.vocab_size, cfg.d, cfg.ctx, cfg.dropout)
+        self.perception = Perception(cfg.vocab_size, cfg.d, cfg.ctx, cfg.dropout,
+                                     rope=cfg.rope)
         self.blocks = nn.ModuleList(
-            [Block(cfg.d, cfg.n_head, cfg.dropout) for _ in range(cfg.n_layer)])
+            [Block(cfg.d, cfg.n_head, cfg.dropout, rope=cfg.rope)
+             for _ in range(cfg.n_layer)])
         self.reference = Reference(cfg.d)
         self.state = State(cfg.d)
         self.memory = Memory(cfg.d, cfg.n_slots)

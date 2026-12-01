@@ -9,29 +9,53 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-class Perception(nn.Module):
-    """感知: h⁰ = E[x] + P[pos]"""
+def rope_apply(x: torch.Tensor, base: float = 10000.0) -> torch.Tensor:
+    """对 q/k 施加旋转位置编码（RoPE）。
 
-    def __init__(self, vocab_size: int, d: int, ctx: int, dropout: float = 0.0):
+    x: (B, nh, T, hd)。把最后一维的相邻两维配成复数的实部/虚部，
+    按位置 t 旋转角度 t·θ_i（θ_i = base^(-2i/hd)）。
+    相对性：q_m·k_n 只依赖 (m-n)，与绝对位置无关。
+    """
+    T, hd = x.size(-2), x.size(-1)
+    half = hd // 2
+    inv = 1.0 / (base ** (torch.arange(0, half, device=x.device).float() / half))
+    ang = torch.arange(T, device=x.device).float()[:, None] * inv[None, :]
+    cos, sin = ang.cos()[None, None], ang.sin()[None, None]
+    x1, x2 = x[..., ::2], x[..., 1::2]
+    out = torch.stack([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
+    return out.flatten(-2)
+
+
+class Perception(nn.Module):
+    """感知: h⁰ = E[x] + P[pos]（`rope=True` 时不加 P，位置由 Block 旋转承担）"""
+
+    def __init__(self, vocab_size: int, d: int, ctx: int, dropout: float = 0.0,
+                 rope: bool = False):
         super().__init__()
         self.tok = nn.Embedding(vocab_size, d)
-        self.pos = nn.Embedding(ctx, d)
+        self.pos = None if rope else nn.Embedding(ctx, d)
         self.drop = nn.Dropout(dropout)
         nn.init.normal_(self.tok.weight, std=0.02)
-        nn.init.normal_(self.pos.weight, std=0.02)
+        if self.pos is not None:
+            nn.init.normal_(self.pos.weight, std=0.02)
 
     def forward(self, idx: torch.Tensor) -> torch.Tensor:
-        pos = torch.arange(idx.size(1), device=idx.device)
-        return self.drop(self.tok(idx) + self.pos(pos).unsqueeze(0))
+        h = self.tok(idx)
+        if self.pos is not None:
+            pos = torch.arange(idx.size(1), device=idx.device)
+            h = h + self.pos(pos).unsqueeze(0)
+        return self.drop(h)
 
 
 class Block(nn.Module):
     """主干: causal self-attention + FFN，pre-LN。"""
 
-    def __init__(self, d: int, n_head: int, dropout: float = 0.0):
+    def __init__(self, d: int, n_head: int, dropout: float = 0.0,
+                 rope: bool = False):
         super().__init__()
         self.nh = n_head
         self.hd = d // n_head
+        self.rope = rope
         self.ln1 = nn.LayerNorm(d)
         self.ln2 = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
@@ -47,6 +71,8 @@ class Block(nn.Module):
         q = q.view(B, T, self.nh, self.hd).transpose(1, 2)
         k = k.view(B, T, self.nh, self.hd).transpose(1, 2)
         v = v.view(B, T, self.nh, self.hd).transpose(1, 2)
+        if self.rope:
+            q, k = rope_apply(q), rope_apply(k)
         o = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         o = o.transpose(1, 2).reshape(B, T, D)
         x = x + self.drop(self.proj(o))

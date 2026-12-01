@@ -52,6 +52,8 @@ def main() -> None:
                     help="记忆交错：每 N 层读一次记忆（0=只在最后读一次）")
     pt.add_argument("--mix-share", action="store_true",
                     help="多层共享同一次记忆读出（只读一次，后续复用）")
+    pt.add_argument("--rope", action="store_true",
+                    help="用 RoPE 替代学习式绝对位置（需从头训练）")
     pt.add_argument("--corpus-ratio", type=float, default=0.5,
                     help="joint 批里语料占比（默认 0.5；压语料模板可设 0.25）")
     pt.add_argument("--resume", action="store_true")
@@ -113,6 +115,8 @@ def main() -> None:
                                    ("mix_every", a.mix_every)) if v}
         if a.mix_share:
             shape["mix_share"] = True
+        if a.rope:
+            shape["rope"] = True
         trainer.train(a.stage, a.steps, a.bs, a.lr, a.small, a.resume,
                       save_every=a.save_every, big=a.big, memory=a.memory,
                       reconstruct=a.reconstruct, shape=shape,
