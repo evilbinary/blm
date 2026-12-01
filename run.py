@@ -75,6 +75,8 @@ def main() -> None:
                     help="保留历史做多轮（默认单轮：与训练分布一致）")
     pc.add_argument("--refuse", type=float, default=0.0,
                     help="拒答阈值：检索无命中且 min 置信低于该值时回“我不确定”（0=关）")
+    pc.add_argument("--repeat-stop", type=int, default=8,
+                    help="文本级重复终止：末尾 N 字符在前文出现过就停（0=关）")
 
     sub.add_parser("info", help="查看产物")
     pe = sub.add_parser("eval", help="未见问法采样")
@@ -118,7 +120,7 @@ def main() -> None:
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,
-                    a.refuse)
+                    a.refuse, a.repeat_stop)
     elif a.cmd == "eval":
         temp, top_k, rp, nr = a.temp, a.top_k, a.rep_penalty, a.no_repeat
         if a.greedy:

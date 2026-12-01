@@ -65,7 +65,8 @@ def load_model(path: str | None = None) -> tuple[BrainNet, Vocab]:
 def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                  max_new: int = 80, temp: float = 0.8, top_k: int = 40,
                  top_p: float = 0.9, rep_penalty: float = 1.3,
-                 no_repeat: int = 3, min_new: int = 2):
+                 no_repeat: int = 3, min_new: int = 2,
+                 monotonic: bool = True, stop_when_done: bool = False):
     """逐 token 生成：yield 新 token，结束时 return 整句平均置信。
 
     置信取整句已生成 token 的平均（不再是最后位置那一次读数）：
@@ -73,6 +74,10 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
     与 reply 共用同一套采样逻辑；chat 直接消费它做流式打印。
     含重复惩罚 + no-repeat n-gram + nucleus，抑制"嘻嘻嘻""雪雪雪"式复读。
     `min_new` 之后才允许生成 EOS，挡住"第一步就收尾"的空回复。
+
+    复制游标（`monotonic`）：指针每步只能落在"上次抄到的位置之后"，防止
+    content-based copy 的自相似打转（抄一遍→query 与刚抄内容相似→再抄一遍）。
+    `stop_when_done`：可抄区被游标走完时立即收尾，避免"抄完不停、重复同一句"。
     """
     with torch.no_grad():
         ids = list(history)[-model.cfg.ctx:]
@@ -82,6 +87,7 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
         confs: list[float] = []          # 每个已生成 token 的置信，末尾取平均
         gate = 0.0
         n_gen = 0
+        cursor = -1                      # 复制游标：已抄到的源位置（绝对下标）
         for _ in range(max_new):
             x = torch.tensor([ids[-model.cfg.ctx:]], dtype=torch.long, device=dev)
             res = model(x)
@@ -110,12 +116,31 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                         logits[ids[i + no_repeat - 1]] = float("-inf")
             logits = logits / max(temp, 1e-3)
             probs = torch.softmax(logits, -1)
+            attn = None
+            exhausted = False
             if gate > 1e-4:               # 复制门控：混合指针分布
+                attn = res["copy_attn"][0, -1].clone()
+                if monotonic and cursor >= 0:
+                    attn[:cursor + 1] = 0.0       # 指针只能前移，禁止回头重抄
+                left = float(attn.sum())
+                if left <= 1e-8:
+                    exhausted = True              # 可抄区已走完
+                    gate = 0.0
+                    attn = None
+                else:
+                    attn = attn / left
+            if exhausted and stop_when_done and n_gen >= min_new:
+                return _conf_stat(confs, conf)    # 抄完即止
+            if attn is not None:
                 pcopy = torch.zeros_like(probs)
-                pcopy.scatter_add_(0, x[0], res["copy_attn"][0, -1])
-                # 指针不该吐出特殊 token（否则会混进 <bos>/<u>，解码成空回复）
-                for t in (PAD, UNK, BOS, EOS, U, A):
+                pcopy.scatter_add_(0, x[0], attn)
+                # 指针不该吐特殊 token（否则会混进 <bos>/<u>，解码成空回复）；
+                # 但 EOS 必须留着——检索段以 <eos> 结尾，指针落到它就是"抄完了"，
+                # 训练时 hit 一直在教这件事，屏蔽掉等于废掉学到的停止信号。
+                for t in (PAD, UNK, BOS, U, A):
                     pcopy[t] = 0.0
+                if n_gen < min_new:
+                    pcopy[EOS] = 0.0        # 只挡"一开口就收尾"，不做别的防御
                 probs = gate * pcopy + (1.0 - gate) * probs
             fallback = probs.clone()      # 过滤前的分布，用于兜底
             if top_k:
@@ -140,6 +165,9 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                     total = probs.sum()
             probs = probs / total.clamp_min(1e-9)
             tok = int(torch.multinomial(probs, 1))
+            if attn is not None and gate > 0.2:
+                # 游标前移：跟随指针峰值位置（已屏蔽 ≤cursor，所以只会向前）
+                cursor = max(cursor, int(torch.argmax(attn)))
             if tok == EOS:
                 return _conf_stat(confs, conf)
             ids.append(tok)
@@ -182,11 +210,16 @@ REFUSE_TEXT = "我不确定这个问题的答案；换个问法，或补充更�
 def _gen_once(model: BrainNet, vocab: Vocab, history: list[int],
               max_new: int, temp: float, top_k: int, top_p: float,
               rep_penalty: float, no_repeat: int,
-              stream: bool = True) -> tuple[list[int], float, float, float, float]:
+              stream: bool = True, repeat_stop: int = 8
+              ) -> tuple[list[int], float, float, float, float]:
     """生成一轮回答：返回 (tokens, 平均置信, 最小置信, 首字耗时, 总耗时)。
 
     全局只保留这一份生成实现。`stream=True` 边生成边打印（正常对话）；
     `stream=False` 先攒完再打印（拒答要先看完整句置信才能决定怎么说）。
+
+    `repeat_stop>0` 时做**文本级**重复检测：一旦末尾 N 个字符在前面出现过，
+    就丢弃该 token 并停止。token 级的 `no_repeat` 挡不住"把上一句原样再抄一遍"
+    （同一段文字在生成时的切词和 encode 时可能不同），字符级可以。
     """
     new: list[int] = []
     printed = 0
@@ -204,12 +237,17 @@ def _gen_once(model: BrainNet, vocab: Vocab, history: list[int],
         if not new:
             t_first = time.perf_counter() - t0
         new.append(tok)
+        text = vocab.decode(new)
+        if text.endswith("\ufffd"):
+            text = text[:-1]
+        if repeat_stop and len(text) >= repeat_stop * 2:
+            tail = text[-repeat_stop:]
+            if tail in text[:-repeat_stop]:     # 抄完/循环：停在重复开始前
+                new.pop()
+                break
         if stream:
             # BPE 单 token 可能是半个 UTF-8 字符：整体解码再去掉末尾未完成的
             # 替换符，只打印新增部分，避免出现 �
-            text = vocab.decode(new)
-            if text.endswith("\ufffd"):
-                text = text[:-1]
             if len(text) > printed:
                 print(text[printed:], end="", flush=True)
                 printed = len(text)
@@ -219,7 +257,8 @@ def _gen_once(model: BrainNet, vocab: Vocab, history: list[int],
 def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
          top_k: int = 40, top_p: float = 0.9, rep_penalty: float = 1.3,
          no_repeat: int = 3, memory: bool = False,
-         multi_turn: bool = False, refuse: float = 0.0) -> None:
+         multi_turn: bool = False, refuse: float = 0.0,
+         repeat_stop: int = 8) -> None:
     model, vocab = load_model(ckpt)
     vpath = os.path.join(ART, "vocab.json")
     print(f"[blm] ckpt={ckpt_path(ckpt)}")
@@ -258,7 +297,8 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             print("它: ", end="", flush=True)
         new, conf, cmin, t_first, dt = _gen_once(
             model, vocab, history, max_new, temp, top_k, top_p,
-            rep_penalty, no_repeat, stream=not need_check)
+            rep_penalty, no_repeat, stream=not need_check,
+            repeat_stop=repeat_stop)
         if need_check and cmin < refuse:
             # 阈值用 min 而非平均——min 反映最没把握的那一步，区分度更好
             print(f"它: {REFUSE_TEXT}")
