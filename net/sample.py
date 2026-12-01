@@ -66,8 +66,10 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                  max_new: int = 80, temp: float = 0.8, top_k: int = 40,
                  top_p: float = 0.9, rep_penalty: float = 1.3,
                  no_repeat: int = 3, min_new: int = 2):
-    """逐 token 生成：yield 新 token，结束时 return 最后置信。
+    """逐 token 生成：yield 新 token，结束时 return 整句平均置信。
 
+    置信取整句已生成 token 的平均（不再是最后位置那一次读数）：
+    同题不同采样路径会落在不同结尾，单点读数噪声大；平均更能代表整句可信度。
     与 reply 共用同一套采样逻辑；chat 直接消费它做流式打印。
     含重复惩罚 + no-repeat n-gram + nucleus，抑制"嘻嘻嘻""雪雪雪"式复读。
     `min_new` 之后才允许生成 EOS，挡住"第一步就收尾"的空回复。
@@ -76,6 +78,7 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
         ids = list(history)[-model.cfg.ctx:]
         dev = next(model.parameters()).device
         conf = 0.0
+        confs: list[float] = []          # 每个已生成 token 的置信，末尾取平均
         gate = 0.0
         n_gen = 0
         for _ in range(max_new):
@@ -121,30 +124,39 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
             probs = probs / probs.sum().clamp_min(1e-9)
             tok = int(torch.multinomial(probs, 1))
             if tok == EOS:
-                return conf
+                return _conf_stat(confs, conf)
             ids.append(tok)
             n_gen += 1
+            confs.append(conf)
             yield tok
-        return conf
+        return _conf_stat(confs, 0.0)
+
+
+def _conf_stat(confs: list[float], fallback: float) -> tuple[float, float]:
+    """整句置信：(平均, 最小值)。平均用于展示，min 用于拒答判定。"""
+    if not confs:
+        return fallback, fallback
+    return sum(confs) / len(confs), min(confs)
 
 
 @torch.no_grad()
 def reply(model: BrainNet, vocab: Vocab, history: list[int],
           max_new: int = 80, temp: float = 0.8, top_k: int = 40,
           top_p: float = 0.9, rep_penalty: float = 1.3,
-          no_repeat: int = 3, min_new: int = 2) -> tuple[list[int], float]:
-    """history 已包含 <u>问题<a>；返回新 token 与最后位置置信。"""
+          no_repeat: int = 3, min_new: int = 2
+          ) -> tuple[list[int], float, float]:
+    """history 已包含 <u>问题<a>；返回 (新 token, 整句平均置信, 最小置信)。"""
     out: list[int] = []
-    conf = 0.0
+    conf, cmin = 0.0, 0.0
     gen = stream_reply(model, vocab, history, max_new, temp, top_k,
                        top_p, rep_penalty, no_repeat, min_new)
     while True:
         try:
             out.append(next(gen))
         except StopIteration as e:
-            conf = float(e.value or 0.0)
+            conf, cmin = e.value or (0.0, 0.0)
             break
-    return out, conf
+    return out, conf, cmin
 
 
 def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
@@ -182,7 +194,7 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
         history += [U, *vocab.encode(line), A]
         new: list[int] = []
         printed = 0
-        conf = 0.0
+        conf, cmin = 0.0, 0.0
         t0 = time.perf_counter()
         t_first = 0.0
         print("它: ", end="", flush=True)
@@ -192,7 +204,7 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             try:
                 tok = next(gen)
             except StopIteration as e:
-                conf = float(e.value or 0.0)
+                conf, cmin = e.value or (0.0, 0.0)
                 break
             if not new:
                 t_first = time.perf_counter() - t0
@@ -213,5 +225,5 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
         n = len(new)
         speed = n / max(dt, 1e-9)
         ms = dt / max(n, 1) * 1000
-        print(f"    (置信={conf:.2f}, tokens={n}, {dt:.2f}s, "
+        print(f"    (整句置信={conf:.2f}(min {cmin:.2f}), tokens={n}, {dt:.2f}s, "
               f"{speed:.1f} tok/s, {ms:.0f} ms/token, 首字={t_first:.2f}s)")

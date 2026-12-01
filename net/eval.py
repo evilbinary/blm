@@ -49,9 +49,10 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
         hit_ret = covered = 0
         for q, gold in lib:
             prefix, ret = retrieval_prefix(vocab, mem, q)
-            new, conf = reply(model, vocab,
-                              [BOS, *prefix, U, *vocab.encode(q), A],
-                              max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
+            new, conf, cmin = reply(model, vocab,
+                                    [BOS, *prefix, U, *vocab.encode(q), A],
+                                    max_new, temp, top_k, 0.9, rep_penalty,
+                                    no_repeat)
             out = vocab.decode(new).strip()
             gold = gold.strip()
             r_gold, r_ret = _norm(gold), _norm(ret or "")
@@ -63,27 +64,29 @@ def run(max_new: int = 60, temp: float = 0.8, ckpt: str | None = None,
             print(f"记: {ret or '无命中'}")
             print(f"它: {out}")
             print(f"答: {gold}")
-            print(f"    (置信={conf:.2f}, 检索对={ok_ret}, 内容覆盖={cov:.2f})")
+            print(f"    (置信={conf:.2f}(min {cmin:.2f}), 检索对={ok_ret}, "
+                  f"内容覆盖={cov:.2f})")
         print(f"[eval] 库内 检索命中 {hit_ret}/{len(lib)}  "
               f"内容覆盖(≥0.7) {covered}/{len(lib)}")
         print("== 库外问题（诚实失败） ==")
         for q in PROMPTS:
             prefix, ret = retrieval_prefix(vocab, mem, q)
-            new, conf = reply(model, vocab,
+            new, conf, cmin = reply(model, vocab,
                               [BOS, *prefix, U, *vocab.encode(q), A],
                               max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
             print(f"你: {q}")
             print(f"记: {ret if ret else '无命中'}")
             print(f"它: {vocab.decode(new)}")
-            print(f"    (置信={conf:.2f})")
+            print(f"    (置信={conf:.2f}(min {cmin:.2f}))")
         return
 
     for q in PROMPTS:
-        new, conf = reply(model, vocab, [BOS, U, *vocab.encode(q), A], max_new,
-                          temp, top_k, 0.9, rep_penalty, no_repeat)
+        new, conf, cmin = reply(model, vocab, [BOS, U, *vocab.encode(q), A],
+                                max_new, temp, top_k, 0.9, rep_penalty,
+                                no_repeat)
         print(f"你: {q}")
         print(f"它: {vocab.decode(new)}")
-        print(f"    (置信={conf:.2f})")
+        print(f"    (置信={conf:.2f}(min {cmin:.2f}))")
 
 
 def _decode_desc(temp: float, top_k: int, rep_penalty: float,
@@ -183,12 +186,13 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
     rows = []
     for q, gold in pick:
         prefix = retrieval_prefix(vocab, mem, q)[0] if mem is not None else []
-        new, conf = reply(model, vocab, [BOS, *prefix, U, *vocab.encode(q), A],
+        new, conf, cmin = reply(model, vocab, [BOS, *prefix, U, *vocab.encode(q), A],
                           max_new, temp, top_k, 0.9, rep_penalty, no_repeat)
         out = vocab.decode(new).strip()
         g = _norm(_strip_boiler(gold))
         o = _norm(_strip_boiler(out))
         rows.append({"q": q, "gold": gold, "out": out, "conf": conf,
+                     "cmin": cmin,
                      "dice": _dice(g, o), "cover": _cover(g, o),
                      "empty": not out, "zh": _zh_ratio(out),
                      "repeat": _is_repeat(out), "length": len(out)})
@@ -205,4 +209,5 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
         print(f"问: {r['q'][:40]}")
         print(f"它: {r['out'][:80]}")
         print(f"答: {r['gold'][:80]}")
-        print(f"    (dice={r['dice']:.2f} 覆盖={r['cover']:.2f} 置信={r['conf']:.2f})")
+        print(f"    (dice={r['dice']:.2f} 覆盖={r['cover']:.2f} "
+              f"置信={r['conf']:.2f}(min {r['cmin']:.2f}))")
