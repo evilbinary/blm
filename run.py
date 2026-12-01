@@ -73,6 +73,8 @@ def main() -> None:
                     help="推理前先检索外部库")
     pc.add_argument("--multi-turn", action="store_true",
                     help="保留历史做多轮（默认单轮：与训练分布一致）")
+    pc.add_argument("--refuse", type=float, default=0.0,
+                    help="拒答阈值：检索无命中且 min 置信低于该值时回“我不确定”（0=关）")
 
     sub.add_parser("info", help="查看产物")
     pe = sub.add_parser("eval", help="未见问法采样")
@@ -113,7 +115,8 @@ def main() -> None:
                       corpus_ratio=a.corpus_ratio)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
-                    a.rep_penalty, a.no_repeat, a.memory, a.multi_turn)
+                    a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,
+                    a.refuse)
     elif a.cmd == "eval":
         temp, top_k, rp, nr = a.temp, a.top_k, a.rep_penalty, a.no_repeat
         if a.greedy:

@@ -226,14 +226,24 @@ def role_loss(out: dict, role: torch.Tensor) -> tuple[torch.Tensor, dict]:
     return loss, stats
 
 
-def conf_loss(out: dict, y: torch.Tensor, mask: torch.Tensor) -> tuple:
-    """置信/元认知：直接学"这一步预测对不对"，并按 ECE 报告校准。
+def conf_loss(out: dict, y: torch.Tensor, mask: torch.Tensor,
+              x: torch.Tensor | None = None) -> tuple:
+    """置信/元认知：学"最终输出（生成 ⊕ 复制）这一步对不对"，并按 ECE 报告校准。
 
-    target = 1[argmax(logits) == y]，置信头输出即 P(预测正确)。
+    target = 1[生成头 top-1 == y] 或 1[gate·hit > 0.5]（复制路径主导且指向 y）。
+    早期实现只看生成头：在"抄得准"的位置（gate≈0.97）生成头 top-1 只有 25%，
+    于是 conf 被训练成"抄的时候要心虚"，与真实正确率背离（实测 hit>0.5 区域
+    conf=0.31 < hit<0.5 区域 conf=0.49）。这里把复制路径并入目标。
     返回 loss 与 {conf_ece, conf_brier, conf_acc, conf_mean}。
     """
     with torch.no_grad():
         correct = (out["logits"].argmax(-1) == y).float()
+        if x is not None and "copy_attn" in out and "gate" in out:
+            attn = out["copy_attn"]
+            hit = ((x.unsqueeze(1) == y.unsqueeze(-1)).float() * attn).sum(-1)
+            # 复制路径给正确 token 的概率质量 >0.5 ⇒ 这一步实际答对了
+            correct = torch.clamp(
+                correct + (out["gate"] * hit > 0.5).float(), max=1.0)
     conf = out["conf"]
     bce = F.binary_cross_entropy(conf.clamp(1e-4, 1 - 1e-4), correct,
                                  reduction="none")

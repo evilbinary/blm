@@ -218,7 +218,7 @@ def _step_loss(model: BrainNet, x, y, lm, role,
     out = model(x)
     l_lm, _ = lm_loss(out, y, lm, x, align=align, gt_gate=gt_gate)
     l_role, role_stats = role_loss(out, role)
-    l_conf, conf_stats = conf_loss(out, y, lm)
+    l_conf, conf_stats = conf_loss(out, y, lm, x)
     # 记忆辅助目标：让"记忆读出"本身可解码为下一个字，逼语义记忆真正承载信息
     # （外部事实由 retrieval 提供，这里训的是学习型语义记忆）
     l_mem, _ = lm_loss({"logits": model.lm(out["mem"])}, y, lm)

@@ -159,10 +159,13 @@ def reply(model: BrainNet, vocab: Vocab, history: list[int],
     return out, conf, cmin
 
 
+REFUSE_TEXT = "我不确定这个问题的答案；换个问法，或补充更多信息可能更好。"
+
+
 def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
          top_k: int = 40, top_p: float = 0.9, rep_penalty: float = 1.3,
          no_repeat: int = 3, memory: bool = False,
-         multi_turn: bool = False) -> None:
+         multi_turn: bool = False, refuse: float = 0.0) -> None:
     model, vocab = load_model(ckpt)
     vpath = os.path.join(ART, "vocab.json")
     print(f"[blm] ckpt={ckpt_path(ckpt)}")
@@ -185,6 +188,7 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             break
         if not line:
             continue
+        ret = ""
         if mem is not None:
             prefix, ret = retrieval_prefix(vocab, mem, line)
             history = [BOS, *prefix]          # 检索模式下每轮重置，对齐训练分布
@@ -197,6 +201,25 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
         conf, cmin = 0.0, 0.0
         t0 = time.perf_counter()
         t_first = 0.0
+        hit = mem is not None and bool(ret)
+        if refuse > 0 and not hit:
+            # 只在“检索无命中”时才谈敢不敢答：有命中时答案是抄来的，不该拒。
+            # 阈值用 min 而非平均——min 反映最没把握的那一步，区分度更好。
+            new, conf, cmin = reply(model, vocab, history, max_new, temp,
+                                    top_k, top_p, rep_penalty, no_repeat)
+            dt = time.perf_counter() - t0
+            if cmin < refuse:
+                print(f"它: {REFUSE_TEXT}")
+                print(f"    (拒答 min={cmin:.2f} < {refuse:.2f}；"
+                      f"模型原本想答「{vocab.decode(new)[:20]}」)")
+            else:
+                print(f"它: {vocab.decode(new)}")
+                print(f"    (整句置信={conf:.2f}(min {cmin:.2f}), "
+                      f"tokens={len(new)}, {dt:.2f}s)")
+            if multi_turn:
+                history += new + [EOS]
+                history = history[-model.cfg.ctx:]
+            continue
         print("它: ", end="", flush=True)
         gen = stream_reply(model, vocab, history, max_new, temp, top_k,
                            top_p, rep_penalty, no_repeat)
