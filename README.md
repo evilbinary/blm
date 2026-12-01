@@ -102,6 +102,19 @@ export BLM_MYQA=/mnt/workspace/blm/data/my.jsonl
 export BLM_CORPUS=/mnt/workspace/data/pretrain_t2t_mini.jsonl
 ```
 
+`BLM_CORPUS` 支持**多份拼接**：用 `os.pathsep`（Linux `:`、Windows `;`）分隔，
+或直接给一个目录（按文件名排序读 `.jsonl/.json/.txt/.md`）。纯文本按空行切段。
+`--max-chars` 是总量预算，先花在列表靠前的源上。
+
+```bash
+# 混合：指令语料 + 清理后的名著文本
+export BLM_CORPUS="/data/pretrain_t2t_mini.jsonl:/data/hlm.clean.txt:/data/xyj.clean.txt"
+```
+
+`data/mz/` 里的红楼梦、西游记是外部原始文本（有 OCR 乱码、版权页、脚注角标、
+网站水印），清理成 `*.clean.txt` 后才能进语料，规则见 `ARCHITECTURE.md` §30.3。
+`tinyshakespeare.txt` 是英文，中文 BPE 会切碎，不要放进去。
+
 `data/`、`artifacts/` 不进仓库。
 
 ## 从头训练

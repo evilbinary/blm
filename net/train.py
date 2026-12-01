@@ -97,8 +97,7 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         if bpe:
             print(f"[prep] 训练 BPE 词表 vocab={bpe} "
                   f"(采样 {bpe_chars / 1e6:.0f}M 字)", flush=True)
-            vocab = C.train_bpe(C.CORPUS_SRC, vocab_size=bpe, out=ART,
-                                max_chars=bpe_chars)
+            vocab = C.train_bpe(vocab_size=bpe, out=ART, max_chars=bpe_chars)
             print(f"[prep] BPE vocab={len(vocab)}")
             return
         vocab = Vocab.load(p["vocab"])
@@ -109,15 +108,14 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
     if bpe:
         print(f"[prep] 训练 BPE 词表 vocab={bpe} "
               f"(采样 {bpe_chars / 1e6:.0f}M 字)", flush=True)
-        vocab = C.train_bpe(C.CORPUS_SRC, vocab_size=bpe, out=ART,
-                            max_chars=bpe_chars)
+        vocab = C.train_bpe(vocab_size=bpe, out=ART, max_chars=bpe_chars)
         print(f"[prep] BPE vocab={len(vocab)}", flush=True)
     else:
         texts: list[str] = []
         seen = 0
         mark = 50_000_000
         print(f"[prep] 读语料 {C.CORPUS_SRC}", flush=True)
-        for t in C.iter_texts(C.CORPUS_SRC, max_chars):
+        for t in C.iter_corpus(max_chars):
             texts.append(t)
             seen += len(t)
             if seen >= mark:

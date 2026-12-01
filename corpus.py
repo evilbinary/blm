@@ -20,10 +20,15 @@ def _env(name: str, default: str) -> str:
 
 
 CORPUS_SRC = _env("CORPUS", r"e:\workspace\yac\app\llm\pretrain_t2t_mini.jsonl")
+# 纯文本语料的扩展名（按空行切段，而不是按 JSON 行）
+PLAIN_EXT = (".txt", ".text", ".md")
 DIALOGUE_SRC = _env("DIALOGUE", r"e:\workspace\yac\app\llm\chat_data.jsonl")
 HERE = os.path.dirname(os.path.abspath(__file__))
 LCCC_DIR = os.path.join(HERE, "data", "lccc")
-LCCC_FILES = ("lccc_base_valid.jsonl.gz", "lccc_base_test.jsonl.gz")
+# train 放最前：load_lccc 命中 max_dialogues 就提前返回，先取 train 才不会只拿到
+# valid+test 那 3 万段；valid/test 作为补充（数据量够时根本走不到）。
+LCCC_FILES = ("lccc_base_train.jsonl.gz",
+              "lccc_base_valid.jsonl.gz", "lccc_base_test.jsonl.gz")
 LCCC_MAX = 20_000
 # 过滤口径（§14 下一步）：1–4 轮、回复 5–50 字、去复读、去广告、精确去重。
 LCCC_MIN_UTT = 2
@@ -71,8 +76,59 @@ def _turns_of(obj) -> list[tuple[str, str]]:
     return out
 
 
+def corpus_files(src: str | None = None) -> list[str]:
+    """把 `BLM_CORPUS` 解析成文件列表。
+
+    支持三种写法（可用 `os.pathsep` 混排）：
+    - 目录：取目录下 `.jsonl/.json/.txt/.md`，按文件名排序；
+    - `.jsonl`：每行一个 `{"text": ...}` 或 SFT `{"conversations": [...]}`；
+    - `.txt/.md`：纯文本，按空行切段。
+
+    顺序即拼接顺序，所以 `--max-chars` 预算总是先花在列表靠前的源上。
+    """
+    src = src or CORPUS_SRC
+    out: list[str] = []
+    for part in [p for p in src.split(os.pathsep) if p]:
+        if os.path.isdir(part):
+            out.extend(os.path.join(part, n) for n in sorted(os.listdir(part))
+                       if n.lower().endswith(PLAIN_EXT + (".jsonl", ".json")))
+        elif os.path.exists(part):
+            out.append(part)
+        else:
+            print(f"[corpus] 跳过不存在的语料源: {part}", flush=True)
+    keep = []
+    for p in out:
+        if os.path.getsize(p) < 1024:
+            print(f"[corpus] 跳过空文件（可能只是占位）: {p}", flush=True)
+            continue
+        keep.append(p)
+    return keep
+
+
+def _iter_plain(path: str, max_chars: int | None = None):
+    """纯文本按空行切段，段内保留换行。"""
+    n = 0
+    buf: list[str] = []
+    with open(path, encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if line.strip():
+                buf.append(line.rstrip())
+            elif buf:
+                t = "\n".join(buf)
+                buf.clear()
+                yield t
+                n += len(t)
+                if max_chars and n >= max_chars:
+                    return
+    if buf:
+        yield "\n".join(buf)
+
+
 def iter_texts(path: str, max_chars: int | None = None):
-    """流式读语料：`{"text": ...}` 或 SFT 的 `{"conversations": [...]}`。"""
+    """流式读单份语料：`{"text": ...}`、SFT `{"conversations": [...]}` 或纯文本。"""
+    if path.lower().endswith(PLAIN_EXT):
+        yield from _iter_plain(path, max_chars)
+        return
     n = 0
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -97,6 +153,18 @@ def iter_texts(path: str, max_chars: int | None = None):
                 return
 
 
+def iter_corpus(max_chars: int | None = None, src: str | None = None):
+    """按 `corpus_files()` 的顺序拼接多份语料，`max_chars` 是总预算。"""
+    total = 0
+    for path in corpus_files(src):
+        print(f"[corpus] 读 {path}", flush=True)
+        for t in iter_texts(path):
+            yield t
+            total += len(t)
+            if max_chars and total >= max_chars:
+                return
+
+
 def train_bpe_texts(texts, vocab_size: int = 32000):
     """在文本流上训 ByteLevel BPE，special 固定为 0–5。"""
     from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
@@ -114,11 +182,12 @@ def train_bpe_texts(texts, vocab_size: int = 32000):
     return BPEVocab(tok)
 
 
-def train_bpe(path: str, vocab_size: int = 32000, out: str | None = None,
-              max_docs: int | None = None, max_chars: int | None = None) -> "BPEVocab":
-    """在语料上训 BPE 并写 tokenizer.json + vocab.json。"""
+def train_bpe(path: str | None = None, vocab_size: int = 32000,
+              out: str | None = None, max_docs: int | None = None,
+              max_chars: int | None = None) -> "BPEVocab":
+    """在多份语料上训 BPE 并写 tokenizer.json + vocab.json（`path=None` 走 BLM_CORPUS）。"""
     def it():
-        for i, t in enumerate(iter_texts(path, max_chars)):
+        for i, t in enumerate(iter_corpus(max_chars, path)):
             if max_docs and i >= max_docs:
                 return
             yield t
@@ -129,7 +198,7 @@ def train_bpe(path: str, vocab_size: int = 32000, out: str | None = None,
     return vocab
 
 
-def build_corpus(vocab: Vocab, path: str = CORPUS_SRC,
+def build_corpus(vocab: Vocab, path: str | None = None,
                  max_chars: int = 2_000_000, verbose: bool = True) -> np.ndarray:
     """文本流 -> token ids（字符级 / BPE 通用），分块转 numpy 控制内存。"""
     stoi = getattr(vocab, "stoi", None)
@@ -157,7 +226,7 @@ def build_corpus(vocab: Vocab, path: str = CORPUS_SRC,
             print(f"[corpus] {n / 1e6:.0f}M tokens", flush=True)
             mark += 50_000_000
 
-    for t in iter_texts(path, max_chars):
+    for t in iter_corpus(max_chars, path):
         buf.append(t)
         if len(buf) >= 256:
             _flush()
