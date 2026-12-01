@@ -261,7 +261,10 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     _check_samples(p[key], vocab)
     # 重构训练时混入普通对话：否则模型只见过「检索轮 + 问答轮」，
     # 不带检索的 chat 变成分布外，会胡言乱语。
-    plain = torch.load(p["dialogues"], weights_only=False) if reconstruct else []
+    # 检索记忆训练必须同时保留普通对话批：记忆样本里答案总在上下文，
+    # 只喂它会饿死"自己生成"那条分支（库外退化成语料叙事体）。
+    plain = torch.load(p["dialogues"], weights_only=False) \
+        if (reconstruct or memory) else []
     if plain:
         _check_samples(p["dialogues"], vocab)
     intents, labels = C.load_intents(vocab)
@@ -327,8 +330,18 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
                 td = td + tp
                 sd["lm_plain"] = sp["lm"]
             else:
-                xd, yd, md, rd = _dialogue_batch(samples, cfg.ctx, half)
-                td, sd = _step_loss(model, xd, yd, md, rd)
+                if plain:                      # 记忆批 + 普通对话批混训
+                    n_plain = max(1, half // 2)
+                    xd, yd, md, rd = _dialogue_batch(
+                        samples, cfg.ctx, max(1, half - n_plain))
+                    td, sd = _step_loss(model, xd, yd, md, rd)
+                    xp, yp, mp, rp = _dialogue_batch(plain, cfg.ctx, n_plain)
+                    tp, sp = _step_loss(model, xp, yp, mp, rp)
+                    td = td + tp
+                    sd["lm_plain"] = sp["lm"]
+                else:
+                    xd, yd, md, rd = _dialogue_batch(samples, cfg.ctx, half)
+                    td, sd = _step_loss(model, xd, yd, md, rd)
             xc, yc, mc, rc = _corpus_batch(arr, cfg.ctx, bs - half)
             tc, sc = _step_loss(model, xc, yc, mc, rc)
             total = td + tc
@@ -336,7 +349,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
             # 之前把两批平均会把 role_acc 稀释一半。
             stats = dict(sd)
             lm_parts = [sd["lm"], sc["lm"]]
-            if reconstruct:
+            if "lm_plain" in sd:
                 lm_parts.append(sd["lm_plain"])
             stats["lm"] = sum(lm_parts) / len(lm_parts)
             stats["lm_dlg"] = sd["lm"]
