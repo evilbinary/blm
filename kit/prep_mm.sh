@@ -24,7 +24,7 @@ DATASET="${DATASET:-gongjy/minimind_dataset}"
 CTX="${CTX:-512}"
 VOCAB="${VOCAB:-16000}"
 MAX_TOKENS="${MAX_TOKENS:-3000000000}"   # 语料上限（≈ 整份 pretrain_t2t，18 亿 token）
-MAX_DLG="${MAX_DLG:-300000}"             # 对话样本上限，0=全量（全量 .pt 会超过 10GB）
+MAX_DLG="${MAX_DLG:-200000}"             # 对话样本上限，0=全量（全量 .pt 会超过 10GB）
 BPE_CHARS="${BPE_CHARS:-30000000}"       # 训分词器采样字符数（1 亿会吃 ~8GB 内存）
 DOWNLOAD="${DOWNLOAD:-0}"
 export PYTHON="${PYTHON:-python}"

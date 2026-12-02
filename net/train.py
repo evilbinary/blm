@@ -102,9 +102,8 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
             print(f"[prep] BPE vocab={len(vocab)}")
             return
         vocab = Vocab.load(p["vocab"])
-        arr = C.build_corpus(vocab, max_chars=max_chars)
-        np.save(p["corpus"], arr)
-        print(f"[prep] corpus={len(arr)} tokens (vocab kept {len(vocab)})")
+        n = C.build_corpus(vocab, max_chars=max_chars, out=p["corpus"])
+        print(f"[prep] corpus={n} tokens (vocab kept {len(vocab)})")
         return
     if bpe:
         print(f"[prep] 训练 BPE 词表 vocab={bpe} "
@@ -137,13 +136,12 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         del texts
     print(f"[prep] 编码语料 -> corpus.npy", flush=True)
 
-    arr = C.build_corpus(vocab, max_chars=max_chars)
-    np.save(p["corpus"], arr)
+    arr = C.build_corpus(vocab, max_chars=max_chars, out=p["corpus"])
     samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
                                 lccc_max=lccc_max, lccc_min_utt=lccc_min_utt)
     _save_samples(samples, p["dialogues"], vocab, ctx)
     multi = sum(1 for s in samples if int((s["x"] == U).sum()) >= 2)
-    print(f"[prep] vocab={len(vocab)} corpus={len(arr)} tokens "
+    print(f"[prep] vocab={len(vocab)} corpus={arr} tokens "
           f"dialogues={len(samples)} ctx<={ctx} "
           f"多轮={multi} ({multi / max(1, len(samples)) * 100:.1f}%)")
 

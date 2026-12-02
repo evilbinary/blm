@@ -199,11 +199,19 @@ def train_bpe(path: str | None = None, vocab_size: int = 32000,
 
 
 def build_corpus(vocab: Vocab, path: str | None = None,
-                 max_chars: int = 2_000_000, verbose: bool = True) -> np.ndarray:
-    """文本流 -> token ids（字符级 / BPE 通用），分块转 numpy 控制内存。"""
+                 max_chars: int = 2_000_000, verbose: bool = True,
+                 out: str | None = None):
+    """文本流 -> token ids（字符级 / BPE 通用），分块转 numpy 控制内存。
+
+    `out` 给定时**流式写盘**：token 先追加到 `<out>.bin`，再分块搬进 .npy 头，
+    峰值内存 ≈ 一个 1 亿 token 的块，不再 `np.concatenate`（大语料下那是 2 倍峰值，
+    8GB 的 minimind pretrain 会直接被打爆）。此时返回 token 数。
+    `out=None` 维持旧行为，返回 ndarray。
+    """
     stoi = getattr(vocab, "stoi", None)
     unk = stoi.get("<unk>", 1) if stoi is not None else 0
     dtype = np.uint16 if len(vocab) < 65536 else np.int32
+    isz = np.dtype(dtype).itemsize
 
     def _batch_ids(texts: list[str]) -> list[np.ndarray]:
         # BPE 走 encode_batch（Rust 多线程）；字符级走查表
@@ -212,6 +220,7 @@ def build_corpus(vocab: Vocab, path: str | None = None,
         return [np.fromiter(s, dtype=dtype, count=len(s)) for s in seqs]
 
     chunks: list[np.ndarray] = []
+    fbin = open(out + ".bin", "wb") if out else None
     n = 0
     mark = 50_000_000
     buf: list[str] = []
@@ -219,7 +228,10 @@ def build_corpus(vocab: Vocab, path: str | None = None,
     def _flush() -> None:
         nonlocal n, mark
         for c in _batch_ids(buf):
-            chunks.append(c)
+            if fbin is not None:
+                fbin.write(c.tobytes())
+            else:
+                chunks.append(c)
             n += len(c)
         buf.clear()
         if verbose and n >= mark:
@@ -233,6 +245,28 @@ def build_corpus(vocab: Vocab, path: str | None = None,
             if n >= max_chars:
                 break
     _flush()
+
+    if fbin is not None:
+        fbin.close()
+        tmp = out + ".bin"
+        if n == 0:
+            np.save(out, np.zeros(0, dtype=dtype))
+        else:
+            mm = np.lib.format.open_memmap(out, mode="w+", dtype=dtype,
+                                           shape=(n,))
+            step = 100_000_000
+            with open(tmp, "rb") as rf:
+                for off in range(0, n, step):
+                    k = min(step, n - off)
+                    mm[off:off + k] = np.fromfile(rf, dtype=dtype, count=k)
+            mm.flush()
+            del mm
+            if verbose:
+                print(f"[corpus] 写盘完成 {n} tokens "
+                      f"({n * isz / 1e9:.2f}GB)", flush=True)
+        os.remove(tmp)
+        return n
+
     if not chunks:
         return np.zeros(0, dtype=dtype)
     arr = np.concatenate(chunks)
