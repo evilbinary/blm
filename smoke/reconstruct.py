@@ -139,7 +139,7 @@ def main() -> None:
 
     if a.ckpt:
         ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
-        cfg = Config(**ck["cfg"])
+        cfg = Config.from_dict(ck["cfg"])
         model = BrainNet(cfg)
         load_state_compat(model, ck["state"])
         a.ctx = cfg.ctx

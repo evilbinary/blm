@@ -55,7 +55,7 @@ def load_model(path: str | None = None) -> tuple[BrainNet, Vocab]:
     vocab = Vocab.load(os.path.join(ART, "vocab.json"))
     ck = torch.load(path, map_location="cpu", weights_only=False)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = BrainNet(Config(**ck["cfg"])).to(device)
+    model = BrainNet(Config.from_dict(ck["cfg"])).to(device)
     load_state_compat(model, ck["state"])
     model.stage = ck.get("stage", "")
     model.eval()

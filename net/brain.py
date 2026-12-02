@@ -65,6 +65,11 @@ class Config:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Config":
+        """从 ckpt 的 cfg 还原。§29 之前的 ckpt 没有 `rope` 字段，按绝对位置解释。"""
+        return cls(**{"rope": False, **d})
+
 
 class BrainNet(nn.Module):
     """x → 感知 → 主干 → 指代 → 状态 → 记忆 → 表达 / 各功能头。"""
