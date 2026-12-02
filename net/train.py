@@ -88,6 +88,7 @@ def _load_dialogues(path: str):
             meta = json.load(f)
         files = [os.path.join(sd, f) for f in sorted(os.listdir(sd))
                  if f.endswith(".pt")]
+        files = files[:len(meta.get("sizes", []))]   # 忽略中途中断留下的多余分片
         store = ShardStore(files, meta.get("sizes", []))
         store.max_len = int(meta.get("max_len", 0))
         return store
@@ -387,14 +388,16 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     arr = None if stream else np.load(p["corpus"])
     key = "dialogues_rec" if reconstruct else \
         ("dialogues_mem" if memory else "dialogues")
-    samples = _load_dialogues(p[key])
-    _check_samples(p[key], vocab)
+    need_dlg = stage != "lm"                 # lm 段只用语料，不要求对话产物
+    samples = _load_dialogues(p[key]) if need_dlg else []
+    if need_dlg:
+        _check_samples(p[key], vocab)
     # 重构训练时混入普通对话：否则模型只见过「检索轮 + 问答轮」，
     # 不带检索的 chat 变成分布外，会胡言乱语。
     # 检索记忆训练必须同时保留普通对话批：记忆样本里答案总在上下文，
     # 只喂它会饿死"自己生成"那条分支（库外退化成语料叙事体）。
     plain = _load_dialogues(p["dialogues"]) \
-        if (reconstruct or memory) else []
+        if (need_dlg and (reconstruct or memory)) else []
     if len(plain):
         _check_samples(p["dialogues"], vocab)
     intents, labels = C.load_intents(vocab)

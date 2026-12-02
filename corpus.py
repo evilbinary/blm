@@ -580,6 +580,11 @@ def build_dialogues(vocab: Vocab, ctx: int,
     max_len = 0
     seen = 0
     step = 2000                        # 分块批量编码，BPE 下快 5–10 倍且内存可控
+    if shard_dir:                      # 重建前清掉上次中断留下的分片
+        os.makedirs(shard_dir, exist_ok=True)
+        for f in os.listdir(shard_dir):
+            if f.endswith(".pt"):
+                os.remove(os.path.join(shard_dir, f))
 
     def _save_shard() -> None:
         nonlocal samples
