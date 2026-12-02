@@ -6,9 +6,12 @@
 #   sft_t2t.jsonl        14.10GB {"conversations": [{"role","content"}]} → 多轮对话
 #
 # 用法：
-#   DOWNLOAD=1 bash blm/kit/prep_mm.sh        # 缺数据时先 modelscope 下载（约 23GB）
+#   DOWNLOAD=1 bash blm/kit/prep_mm.sh        # 缺数据时先下载（约 23GB）
 #   bash blm/kit/prep_mm.sh                   # 只 prep
 #   CTX=512 VOCAB=16000 MAX_TOKENS=3000000000 MAX_DLG=300000 bash blm/kit/prep_mm.sh
+#
+# 下载走 python 模块，不依赖 PATH 上的 modelscope 可执行文件：
+#   MODELSCOPE="python -m modelscope.cli.cli"   （默认就是它，可用环境变量改）
 #
 # 产物：blm/artifacts_mm/{vocab.json,tokenizer.json,corpus.npy,dialogues.pt,*.meta.json}
 # 整个目录拷到 GPU 机器即可训练（见 train_mm.sh）。磁盘/内存预估：
@@ -25,17 +28,18 @@ MAX_DLG="${MAX_DLG:-300000}"             # 对话样本上限，0=全量（全�
 BPE_CHARS="${BPE_CHARS:-30000000}"       # 训分词器采样字符数（1 亿会吃 ~8GB 内存）
 DOWNLOAD="${DOWNLOAD:-0}"
 export PYTHON="${PYTHON:-python}"
+MODELSCOPE="${MODELSCOPE:-$PYTHON -m modelscope.cli.cli}"
 
 export BLM_CORPUS="${BLM_CORPUS:-$DATA/pretrain_t2t.jsonl}"
 export BLM_MYQA="${BLM_MYQA:-$DATA/sft_t2t.jsonl}"
 export BLM_ARTIFACTS="$OUT"
 
 if [ "$DOWNLOAD" = "1" ]; then
-  command -v modelscope >/dev/null || { echo "先 pip install modelscope"; exit 1; }
+  "$PYTHON" -c "import modelscope" 2>/dev/null || { echo "先 $PYTHON -m pip install modelscope"; exit 1; }
   mkdir -p "$DATA"
   for f in pretrain_t2t.jsonl sft_t2t.jsonl; do
     [ -f "$DATA/$f" ] && { echo "已存在 $DATA/$f"; continue; }
-    modelscope download --dataset "$DATASET" "$f" --local_dir "$DATA"
+    $MODELSCOPE download --dataset "$DATASET" "$f" --local_dir "$DATA"
   done
 fi
 
