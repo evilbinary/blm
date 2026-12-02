@@ -1302,7 +1302,7 @@ RoPE 用旋转作用于 q/k，**所有距离共享同一套频率参数**，没�
 | `modules.rope_apply` | 对 `(B,nh,T,hd)` 的相邻两维做旋转，θ_i = base^(-2i/hd)，base=10000 |
 | `Block.forward` | 在 SDPA 之前对 q、k 施加旋转（v 不旋转） |
 | `Perception` | `rope=True` 时不创建 `self.pos`，只做 `E[x]` |
-| `Config.rope` | 默认 **False**（老 ckpt 仍可加载）；训练加 `--rope` 开启 |
+| `Config.rope` | 默认 **True**（RoPE）；`--no-rope` 退回绝对位置，只为兼容旧 ckpt |
 
 参数变化（d256/L4/ctx192/vocab8000）：`6,343,435 → 6,294,283`（少了 49,152，正好是位置表）。
 
@@ -1316,7 +1316,8 @@ rope=False 前向 + 旧 ckpt 加载 OK
 
 ### 29.4 边界
 
-- **开 RoPE 必须从头训练**：`perception.pos` 消失，旧权重无处安放；`--resume` 不适用；
+- **开 RoPE 必须从头训练**：`perception.pos` 消失，旧权重无处安放；`--resume` 不适用
+  （续训时以 ckpt 里的 `cfg.rope` 为准，见下条）；
 - RoPE 本身不产生能力，它只保证"长位置不被位置编码拖累"。多轮仍需要多轮数据与更长 ctx；
 - 外推（ctx 512 → 1024）需要配合插值/缩放，当前实现是标准 RoPE（训练长度内使用）；
 - 推理无特殊分支：旋转在 `Block.forward` 内完成，只依赖 `cfg.rope`（从 ckpt 反序列化），

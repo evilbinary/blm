@@ -388,10 +388,11 @@ python -m blm.run eval --memory --n-mem 6 --temp 0.5   # 看"库内逐字命中 
 - **`--reconstruct` 会背样本**：1.7 万条重构样本几百步后 `lm_dlg≈0.03`，
   同时 `conf_acc≈conf_mean`（假校准）。要提升普通对话必须单独跑纯对话 joint。
 
-## RoPE 位置编码（`--rope`）
+## RoPE 位置编码（默认开启，`--no-rope` 退回）
 
-默认仍是 GPT-2 式**学习式绝对位置**（`P[pos]`，`ctx` 行）。`--rope` 改成对 q/k 做旋转，
-去掉位置表，位置由**相对距离**决定。
+默认是 RoPE：对 q/k 做旋转，去掉位置表，位置由**相对距离**决定。
+`--no-rope` 退回 GPT-2 式**学习式绝对位置**（`P[pos]`，`ctx` 行），只用于兼容 §29.5
+之前的旧 ckpt；续训时位置编码以 ckpt 里的 `cfg.rope` 为准，命令行不会覆盖它。
 
 **为什么要开**：训练样本长度中位只有 42 token，位置表 `P[100..191]` 几乎没被训练过
 （停在初始化 std=0.02）。多轮对话序列必然 100+ token，那些位置等于没有编码。RoPE 让
@@ -410,10 +411,10 @@ export BLM_ARTIFACTS=e:/workspace/llm/blm/artifacts_rope
 export BLM_MYQA=e:/workspace/llm/blm/data/my.jsonl
 
 # 2. lm 预热（本次实测 0.8 s/步，12 核 CPU）
-python -m blm.run train --stage lm --steps 12000 --bs 8 --lr 3e-4 --ctx 192 --rope --save-every 1000
+python -m blm.run train --stage lm --steps 12000 --bs 8 --lr 3e-4 --ctx 192 --save-every 1000
 
-# 3. joint（RoPE 保持一致）
-python -m blm.run train --stage joint --steps 2000 --bs 16 --lr 5e-5 --ctx 192 --rope --resume --memory
+# 3. joint（位置编码从 ckpt 继承）
+python -m blm.run train --stage joint --steps 2000 --bs 16 --lr 5e-5 --ctx 192 --resume --memory
 
 # 4. 推理 / 评估
 python -m blm.run chat
@@ -439,8 +440,8 @@ python -m blm.run eval --memory --n-mem 6 --greedy
 
 ```bash
 python -m blm.run prep  --with-lccc 20000 --lccc-min-utt 3 --ctx 512 --bpe 32000
-python -m blm.run train --stage lm    --steps 20000 --bs 16 --lr 3e-4 --ctx 512 --rope
-python -m blm.run train --stage joint --steps 8000  --bs 16 --lr 1e-4 --ctx 512 --rope --resume --memory
+python -m blm.run train --stage lm    --steps 20000 --bs 16 --lr 3e-4 --ctx 512
+python -m blm.run train --stage joint --steps 8000  --bs 16 --lr 1e-4 --ctx 512 --resume --memory
 ```
 
 注意：RoPE 只解决"长位置不被位置编码拖累"，**不产生多轮能力**；多轮仍然需要多轮样本

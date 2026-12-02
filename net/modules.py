@@ -30,7 +30,7 @@ class Perception(nn.Module):
     """感知: h⁰ = E[x] + P[pos]（`rope=True` 时不加 P，位置由 Block 旋转承担）"""
 
     def __init__(self, vocab_size: int, d: int, ctx: int, dropout: float = 0.0,
-                 rope: bool = False):
+                 rope: bool = True):
         super().__init__()
         self.tok = nn.Embedding(vocab_size, d)
         self.pos = None if rope else nn.Embedding(ctx, d)
@@ -51,7 +51,7 @@ class Block(nn.Module):
     """主干: causal self-attention + FFN，pre-LN。"""
 
     def __init__(self, d: int, n_head: int, dropout: float = 0.0,
-                 rope: bool = False):
+                 rope: bool = True):
         super().__init__()
         self.nh = n_head
         self.hd = d // n_head

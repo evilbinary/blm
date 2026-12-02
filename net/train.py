@@ -289,11 +289,19 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
         print(f"[warn] 样本最长 {max_len} token > ctx={cfg.ctx}，训练会被截断；"
               f"请加 --ctx {max_len} 并与 prep --ctx 保持一致")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ck = None
+    if resume and os.path.exists(p["ckpt"]):
+        ck = torch.load(p["ckpt"], map_location="cpu", weights_only=False)
+        # 位置编码是硬约束：绝对位置 ckpt 带 perception.pos，RoPE 没有，两者不能混用
+        old_rope = bool(ck.get("cfg", {}).get("rope", False))
+        if old_rope != cfg.rope:
+            print(f"[resume] ckpt 位置编码={('rope' if old_rope else 'abs')}，"
+                  f"按 ckpt 继续（忽略本次 --no-rope/默认值）")
+            cfg.rope = old_rope
     model = BrainNet(cfg).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
     start = 0
-    if resume and os.path.exists(p["ckpt"]):
-        ck = torch.load(p["ckpt"], map_location="cpu", weights_only=False)
+    if ck is not None:
         missing = load_state_compat(model, ck["state"])
         if missing:
             print(f"[resume] 新参数按初始化值加载: {missing}")
