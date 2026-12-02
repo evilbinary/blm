@@ -24,6 +24,8 @@ def main() -> None:
                     help="构建检索式记忆样本 dialogues_mem.pt（配合 --dialogues-only）")
     pp.add_argument("--reconstruct", action="store_true",
                     help="构建重构样本 dialogues_rec.pt（近似问法 + span 对齐）")
+    pp.add_argument("--no-corpus", action="store_true",
+                    help="跳过离线 corpus.npy（训练用 --stream 直接读 jsonl）")
     pp.add_argument("--bpe", type=int, default=0,
                     help=">0 时改用 BPE 词表（如 32000）；配合 --corpus-only 只训分词器")
     pp.add_argument("--ctx", type=int, default=192, help="样本上下文长度（token）")
@@ -119,7 +121,8 @@ def main() -> None:
     if a.cmd == "prep":
         trainer.prep(a.max_chars, a.min_freq, a.dialogues_only, a.corpus_only,
                      a.memory, a.reconstruct, a.bpe, a.ctx, a.max_dialogues,
-                     a.bpe_chars, a.with_lccc, a.lccc_min_utt)
+                     a.bpe_chars, a.with_lccc, a.lccc_min_utt,
+                     skip_corpus=a.no_corpus)
     elif a.cmd == "train":
         shape = {k: v for k, v in (("d", a.d), ("n_layer", a.n_layer),
                                    ("n_head", a.n_head), ("ctx", a.ctx),

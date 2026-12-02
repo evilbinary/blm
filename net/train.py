@@ -144,7 +144,7 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
          memory: bool = False, reconstruct: bool = False,
          bpe: int = 0, ctx: int = 192, max_dialogues: int = C.MYQA_MAX,
          bpe_chars: int = 50_000_000, lccc_max: int = 0,
-         lccc_min_utt: int = 2) -> None:
+         lccc_min_utt: int = 2, skip_corpus: bool = False) -> None:
     os.makedirs(ART, exist_ok=True)
     p = _paths()
     if dialogues_only:
@@ -214,10 +214,14 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         del texts
     print(f"[prep] 编码语料 -> corpus.npy", flush=True)
 
-    arr = C.build_corpus(vocab, max_chars=max_chars, out=p["corpus"])
+    if skip_corpus:                       # 训练走 --stream，不需要离线 token 流
+        arr = "跳过（训练用 --stream 读原始 jsonl）"
+    else:
+        arr = C.build_corpus(vocab, max_chars=max_chars, out=p["corpus"])
     meta = _build_dialogues(vocab, ctx, p["dialogues"], max_dialogues,
                             lccc_max, lccc_min_utt)
-    print(f"[prep] vocab={len(vocab)} corpus={arr} tokens "
+    corp = arr if isinstance(arr, str) else f"{arr} tokens"
+    print(f"[prep] vocab={len(vocab)} corpus={corp} "
           f"dialogues={meta['n']} 分片={len(meta['sizes'])} ctx<={ctx}")
 
 
