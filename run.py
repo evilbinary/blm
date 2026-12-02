@@ -57,6 +57,9 @@ def main() -> None:
                     help="退回学习式绝对位置（只用于兼容旧 ckpt；默认 RoPE）")
     pt.add_argument("--corpus-ratio", type=float, default=0.5,
                     help="joint 批里语料占比（默认 0.5；压语料模板可设 0.25）")
+    pt.add_argument("--epochs", type=float, default=0.0,
+                    help="joint 阶段按轮数跑：无放回打乱，每轮覆盖全部对话样本，"
+                         "步数自动换算（优先于 --steps）")
     pt.add_argument("--resume", action="store_true")
     pt.add_argument("--save-every", type=int, default=200)
     pt.add_argument("--memory", action="store_true",
@@ -121,7 +124,7 @@ def main() -> None:
         trainer.train(a.stage, a.steps, a.bs, a.lr, a.small, a.resume,
                       save_every=a.save_every, big=a.big, memory=a.memory,
                       reconstruct=a.reconstruct, shape=shape,
-                      corpus_ratio=a.corpus_ratio)
+                      corpus_ratio=a.corpus_ratio, epochs=a.epochs)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,

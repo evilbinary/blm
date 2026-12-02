@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import time
@@ -171,9 +172,37 @@ def _corpus_batch(arr: np.ndarray, ctx: int, bs: int):
             torch.full_like(torch.from_numpy(y), -100))
 
 
+class _EpochSampler:
+    """无放回按轮取样本下标：一轮内每条样本恰好出现一次，取完重洗。
+
+    与 `random.choices`（有放回、每步独立）的区别：这里保证覆盖。
+    均匀抽样下 1 轮只覆盖 63%、3 轮覆盖 95%，要全量学一遍必须无放回。
+    """
+
+    def __init__(self, n: int):
+        self.n = n
+        self.perm: list[int] = []
+        self.pos = 0
+
+    def next(self, k: int) -> list[int]:
+        out: list[int] = []
+        while len(out) < k:
+            if self.pos >= len(self.perm):
+                self.perm = list(range(self.n))
+                random.shuffle(self.perm)
+                self.pos = 0
+            take = self.perm[self.pos:self.pos + (k - len(out))]
+            self.pos += len(take)
+            out.extend(take)
+        return out
+
+
 def _dialogue_batch(samples: list[dict], ctx: int, bs: int,
-                    align: bool = False):
-    pick = random.choices(samples, k=bs)
+                    align: bool = False, pick: list[int] | None = None):
+    if pick is None:
+        pick = random.choices(samples, k=bs)
+    else:
+        pick = [samples[j] for j in pick]
     T = min(ctx, max(len(s["x"]) for s in pick))
     x = np.zeros((bs, T), dtype=np.int64)
     y = np.zeros((bs, T), dtype=np.int64)
@@ -257,7 +286,8 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
           small: bool = False, resume: bool = False, seed: int = 0,
           save_every: int = 200, big: bool = False,
           memory: bool = False, reconstruct: bool = False,
-          shape: dict | None = None, corpus_ratio: float = 0.5) -> None:
+          shape: dict | None = None, corpus_ratio: float = 0.5,
+          epochs: float = 0.0) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
@@ -330,36 +360,53 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     model.train()
     t0 = time.time()
     running = None
+    n_corpus = max(1, min(bs - 1, int(round(bs * corpus_ratio))))
+    dlg_per_step = bs - n_corpus
+    sampler = sampler_plain = None
+    if epochs:
+        if stage != "joint":
+            print("[epoch] 只对 joint 阶段生效，lm 阶段按 --steps 跑")
+        else:
+            steps = max(1, int(math.ceil(len(samples) * epochs / dlg_per_step)))
+            sampler = _EpochSampler(len(samples))
+            if plain:
+                sampler_plain = _EpochSampler(len(plain))
+            print(f"[epoch] 样本 {len(samples)} × {epochs:g} 轮，每步取 "
+                  f"{dlg_per_step} 条 → {steps} 步（无放回打乱，每轮全覆盖）")
+
+    def _dlg(lst, sampler, k, align=False):
+        return _dialogue_batch(lst, cfg.ctx, k, align=align,
+                               pick=sampler.next(k) if sampler else None)
+
     for i in range(1, steps + 1):
         if stage == "lm":
             x, y, m, r = _corpus_batch(arr, cfg.ctx, bs)
             total, stats = _step_loss(model, x, y, m, r)
             stats["bpc"] = stats["lm"] / 0.6931
         else:
-            n_corpus = max(1, min(bs - 1, int(round(bs * corpus_ratio))))
             half = bs - n_corpus               # 对话批条数
             if reconstruct:
                 n_plain = max(1, half // 2)
-                xd, yd, md, rd, ad, gd = _dialogue_batch(
-                    samples, cfg.ctx, max(1, half - n_plain), align=True)
+                xd, yd, md, rd, ad, gd = _dlg(
+                    samples, sampler, max(1, half - n_plain), align=True)
                 td, sd = _step_loss(model, xd, yd, md, rd,
                                     align=ad, gt_gate=gd)
-                xp, yp, mp, rp = _dialogue_batch(plain, cfg.ctx, n_plain)
+                xp, yp, mp, rp = _dlg(plain, sampler_plain, n_plain)
                 tp, sp = _step_loss(model, xp, yp, mp, rp)
                 td = td + tp
                 sd["lm_plain"] = sp["lm"]
             else:
                 if plain:                      # 记忆批 + 普通对话批混训
                     n_plain = max(1, half // 2)
-                    xd, yd, md, rd = _dialogue_batch(
-                        samples, cfg.ctx, max(1, half - n_plain))
+                    xd, yd, md, rd = _dlg(
+                        samples, sampler, max(1, half - n_plain))
                     td, sd = _step_loss(model, xd, yd, md, rd)
-                    xp, yp, mp, rp = _dialogue_batch(plain, cfg.ctx, n_plain)
+                    xp, yp, mp, rp = _dlg(plain, sampler_plain, n_plain)
                     tp, sp = _step_loss(model, xp, yp, mp, rp)
                     td = td + tp
                     sd["lm_plain"] = sp["lm"]
                 else:
-                    xd, yd, md, rd = _dialogue_batch(samples, cfg.ctx, half)
+                    xd, yd, md, rd = _dlg(samples, sampler, half)
                     td, sd = _step_loss(model, xd, yd, md, rd)
             xc, yc, mc, rc = _corpus_batch(arr, cfg.ctx, bs - half)
             tc, sc = _step_loss(model, xc, yc, mc, rc)

@@ -171,6 +171,37 @@ python -m blm.run train --stage lm --d 512 --n-layer 8 --n-head 8 \
 口径，32M 参数需要 ~6.5 亿 token ≈ 21 万步（bs16/ctx192）；再大就会欠拟合数据、
 先过拟合那 1.7 万条重构样本。当前数据下建议不超过 32M。
 
+## 按轮训练（`--epochs`）
+
+默认 joint 是**有放回**随机抽（`random.choices`），`--steps` 与数据量没有换算关系：
+跑满「样本数/每步条数」步只覆盖 63% 的样本，要 95% 得 3 倍步数。
+
+给 `--epochs N` 改成**按轮无放回**：轮内打乱、每轮每条样本恰好见一次，步数自动算。
+
+```
+步数 = ceil(样本数 × N / 每步对话条数)
+每步对话条数 = bs - round(bs × corpus_ratio)
+```
+
+```bash
+# QA-only 25.4 万条，bs16 + ratio0.25 → 每步 12 条 → 1 轮 21180 步
+python -m blm.run train --stage joint --big --resume --epochs 1 \
+    --bs 16 --lr 3e-5 --corpus-ratio 0.25
+```
+
+启动时打印换算：
+
+```
+[epoch] 样本 254165 × 1 轮，每步取 12 条 → 21180 步（无放回打乱，每轮全覆盖）
+```
+
+注意：
+
+- `--epochs` 优先于 `--steps`，实际步数看日志那行；
+- 只控制**对话批**的覆盖，语料批仍是无限流随机窗口（`bpc` 与旧实验可比）；
+- 原来「有放回 4000 步」约等于 0.15 轮，换算成按轮跑要相应降 lr / 减轮数，
+  否则同一份数据被反复强化会过拟合。机制细节见 `ARCHITECTURE.md` §32。
+
 ## 记忆交错（`--mix-every`）
 
 默认 `0`：所有 block 跑完后统一读一次记忆（旧行为）。设成 `N` 表示**每 N 层**用当前层
@@ -413,12 +444,12 @@ export BLM_MYQA=e:/workspace/llm/blm/data/my.jsonl
 # 2. lm 预热（本次实测 0.8 s/步，12 核 CPU）
 python -m blm.run train --stage lm --steps 12000 --bs 8 --lr 3e-4 --ctx 192 --save-every 1000
 
-# 3. joint（位置编码从 ckpt 继承）
-python -m blm.run train --stage joint --steps 2000 --bs 16 --lr 5e-5 --ctx 192 --resume --memory
+# 3. joint（位置编码从 ckpt 继承；做多轮不要带 --memory，见 §31）
+python -m blm.run train --stage joint --steps 2000 --bs 16 --lr 5e-5 --ctx 192 --resume
 
 # 4. 推理 / 评估
 python -m blm.run chat
-python -m blm.run eval --memory --n-mem 6 --greedy
+python -m blm.run eval --greedy
 ```
 
 本次本地训练的启动记录：
@@ -450,6 +481,7 @@ python -m blm.run train --stage joint --steps 8000  --bs 16 --lr 1e-4 --ctx 512 
 ### 本地实测结果（`artifacts_rope` vs `artifacts_bpe`）
 
 同一份数据副本，只换位置编码。lm 12000 步（bs8）→ joint 2000 步（bs16, `--memory`）。
+这一版 joint 带了 `--memory`，因此**只能用于库内检索，不能做多轮**（原因见 §31）。
 
 | 阶段 | 绝对位置表 | RoPE |
 |---|---|---|
