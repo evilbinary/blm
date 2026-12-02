@@ -13,9 +13,8 @@
 # 下载走 python 模块，不依赖 PATH 上的 modelscope 可执行文件：
 #   MODELSCOPE="python -m modelscope.cli.cli"   （默认就是它，可用环境变量改）
 #
-# 产物：blm/artifacts_mm/{vocab.json,tokenizer.json,corpus.npy,dialogues.pt,*.meta.json}
-# 整个目录拷到 GPU 机器即可训练（见 train_mm.sh）。磁盘/内存预估：
-#   corpus.npy ≈ 2×token 数（uint16，18 亿 token ≈ 3.6GB），prep 峰值内存 ≈ 2×corpus。
+# 产物：blm/artifacts_mm/{vocab.json,tokenizer.json,corpus.npy,dialogues_shards/,*.meta.json}
+# 对话缓存走分片（每片 5 万样本），内存只跟一片成正比；整个目录拷到 GPU 机器即可训练。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DATA="${MM_DATA:-$ROOT/blm/data}"
@@ -24,7 +23,7 @@ DATASET="${DATASET:-gongjy/minimind_dataset}"
 CTX="${CTX:-512}"
 VOCAB="${VOCAB:-16000}"
 MAX_TOKENS="${MAX_TOKENS:-3000000000}"   # 语料上限（≈ 整份 pretrain_t2t，18 亿 token）
-MAX_DLG="${MAX_DLG:-200000}"             # 对话样本上限，0=全量（全量 .pt 会超过 10GB）
+MAX_DLG="${MAX_DLG:-0}"                  # 0=全量 sft_t2t（分片落盘，约 30GB）
 BPE_CHARS="${BPE_CHARS:-30000000}"       # 训分词器采样字符数（1 亿会吃 ~8GB 内存）
 DOWNLOAD="${DOWNLOAD:-0}"
 export PYTHON="${PYTHON:-python}"

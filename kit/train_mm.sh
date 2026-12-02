@@ -29,7 +29,8 @@ export BLM_CORPUS="${BLM_CORPUS:-$ROOT/blm/data/pretrain_t2t.jsonl}"
 export BLM_MYQA="${BLM_MYQA:-$ROOT/blm/data/sft_t2t.jsonl}"
 cd "$ROOT"
 
-if [ "$SKIP_PREP" != "1" ] && [ ! -f "$OUT/dialogues.pt" ]; then
+if [ "$SKIP_PREP" != "1" ] && [ ! -f "$OUT/dialogues.pt" ] \
+   && [ ! -d "$OUT/dialogues_shards" ]; then
   bash "$ROOT/blm/kit/prep_mm.sh"
 fi
 

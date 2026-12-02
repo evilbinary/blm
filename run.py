@@ -149,6 +149,11 @@ def main() -> None:
                 print(f"{name:<16} {os.path.getsize(path)/1e6:.2f} MB")
             else:
                 print(f"{name:<16} -")
+        sd = os.path.join(trainer.ART, "dialogues_shards")
+        if os.path.isdir(sd):
+            sz = sum(os.path.getsize(os.path.join(sd, f)) for f in os.listdir(sd))
+            print(f"{'dialogues_shards':<16} {sz/1e6:.2f} MB "
+                  f"({len(os.listdir(sd)) - 1} 片)")
 
 
 if __name__ == "__main__":

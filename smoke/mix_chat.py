@@ -20,7 +20,7 @@ import torch
 import torch.nn.functional as F
 
 from ..net.brain import BrainNet, Config, lm_loss
-from ..net.train import _corpus_batch, _dialogue_batch
+from ..net.train import _corpus_batch, _dialogue_batch, _load_dialogues
 from ..vocab import A, BOS, U, Vocab
 from .reconstruct import greedy, lcs_len, metrics, mix_probs
 
@@ -59,7 +59,9 @@ def main() -> None:
 
     vocab = Vocab.load(os.path.join(ART, "vocab.json"))
     rec = torch.load(os.path.join(ART, "dialogues_rec.pt"), weights_only=False)
-    plain = torch.load(os.path.join(ART, "dialogues.pt"), weights_only=False)
+    plain = _load_dialogues(os.path.join(ART, "dialogues.pt"))
+    if not isinstance(plain, list):          # 分片缓存：冒烟只取前 2 万条
+        plain = [plain[i] for i in range(min(len(plain), 20000))]
     arr = np.load(os.path.join(ART, "corpus.npy"))
     random.shuffle(rec)
     random.shuffle(plain)

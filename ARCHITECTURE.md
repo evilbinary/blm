@@ -386,6 +386,34 @@ python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt blm/artifacts_big/
 - 两侧窗口数、上下文长度、随机种子固定（512 / ckpt 的 ctx / 1 与 0），换模型只换权重；
 - `gap = heldout - train`：明显为正说明还有记忆成分，接近 0 且都高说明泛化到底。
 
+#### 14.1.2 全量 SFT：流式建库 + 分片缓存（2026-12）
+
+用完整数据（`pretrain_t2t.jsonl` 8.28GB / `sft_t2t.jsonl` 14.10GB）时，
+原来的数据管线在 prep 阶段被 OOM kill：
+
+| 环节 | 旧实现 | 峰值 | 全量下的问题 |
+|---|---|---|---|
+| 语料编码 | 所有块攒 list → `np.concatenate` | 2×语料 | 18 亿 token ≈ 7.2GB，直接被打爆 |
+| 对话缓存 | `load_sft` 返回全量 list → 单文件 `dialogues.pt` | 样本数×token | 400 万段级 → 几十 GB 内存 + 单个 .pt |
+
+改法（不改样本格式，训练接口不变）：
+
+1. `build_corpus(..., out=path)` 流式落盘：token 先追加 `<out>.bin`，再按 1 亿
+   token 一块搬进 .npy 头，峰值 ≈ 一个块（~0.2GB）。实测与旧路径**逐元素相同**。
+2. `iter_sft` / `iter_conversations` 改为生成器，`load_sft` 只是 `list(...)` 包装；
+   `build_dialogues(..., shard_dir=)` 每 5 万样本存一个分片，返回 meta
+   `{n, sizes, max_len}`，内存只跟分片大小成正比。
+3. `train.ShardStore` 保持 `len()/[]` 接口，LRU 常驻 6 个分片（≈30 万样本）；
+   `_dialogue_batch`、`_EpochSampler` 一行未改，随机采样与无放回轮次照旧。
+4. `_load_dialogues` 优先读 `dialogues_shards/`，没有则回退 `dialogues.pt`，
+   旧产物（列表格式）继续可用。
+
+冒烟（本地，mini 数据）：`prep --dialogues-only --ctx 192 --max-dialogues 3000`
+→ `dialogues=2868 分片=1 max_len=192`，`train --stage joint --steps 3` 正常出 loss。
+
+代价：全量对话分片约 30GB 磁盘（`MAX_DLG=0`）；只要 1 个 epoch 的 joint
+（16 条/步 × 12k 步 ≈ 19 万条）时，`MAX_DLG=200000` 就够，磁盘降到约 2GB。
+
 ## 15. 修正 role / conf 口径
 
 §14 说"`role_acc 0.48` 是平台，看不出头是否在学"——查代码发现是**口径 bug**，不是头没学。

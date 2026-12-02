@@ -2,6 +2,9 @@
 """blm 两段训练：语料预热 → 对话联合。"""
 from __future__ import annotations
 
+import bisect
+import collections
+import itertools
 import json
 import math
 import os
@@ -35,17 +38,85 @@ def _paths() -> dict:
     }
 
 
-def _save_samples(samples: list, path: str, vocab, ctx: int) -> None:
-    """存样本并写词表指纹：换词表却没重建缓存时，训练侧能立刻发现。"""
-    torch.save(samples, path)
+def _shard_dir(path: str) -> str:
+    return os.path.splitext(path)[0] + "_shards"
+
+
+class ShardStore:
+    """分片对话缓存：按需 torch.load，常驻分片数由 cache 控制。
+
+    全量 sft_t2t 的样本列表有几十 GB，不能像小数据那样整份加载；这里保持与
+    list 相同的 len/[] 接口，`_dialogue_batch` 的随机采样和 `_EpochSampler`
+    的下标取样都不用改。
+    """
+
+    def __init__(self, files: list[str], sizes: list[int], cache: int = 6):
+        self.files = files
+        self.cum = list(itertools.accumulate(sizes))
+        self.n = self.cum[-1] if self.cum else 0
+        self.cache = cache
+        self.max_len = 0
+        self._loaded: collections.OrderedDict = collections.OrderedDict()
+
+    def __len__(self) -> int:
+        return self.n
+
+    def _shard(self, k: int) -> list:
+        if k in self._loaded:
+            self._loaded.move_to_end(k)
+            return self._loaded[k]
+        d = torch.load(self.files[k], map_location="cpu", weights_only=False)
+        self._loaded[k] = d
+        while len(self._loaded) > self.cache:
+            self._loaded.popitem(last=False)
+        return d
+
+    def __getitem__(self, i: int) -> dict:
+        if i < 0:
+            i += self.n
+        k = bisect.bisect_right(self.cum, i)
+        off = i - (self.cum[k - 1] if k else 0)
+        return self._shard(k)[off]
+
+
+def _load_dialogues(path: str):
+    """优先读分片目录（全量数据），回退到单个 dialogues.pt（旧产物）。"""
+    sd = _shard_dir(path)
+    mp = os.path.join(sd, "meta.json")
+    if os.path.exists(mp):
+        with open(mp, encoding="utf-8") as f:
+            meta = json.load(f)
+        files = [os.path.join(sd, f) for f in sorted(os.listdir(sd))
+                 if f.endswith(".pt")]
+        store = ShardStore(files, meta.get("sizes", []))
+        store.max_len = int(meta.get("max_len", 0))
+        return store
+    return torch.load(path, weights_only=False)
+
+
+def _save_samples(samples, path: str, vocab, ctx: int) -> None:
+    """存样本并写词表指纹：换词表却没重建缓存时，训练侧能立刻发现。
+
+    `samples` 是 dict（分片 meta）时只补写 vocab/kind，分片本身已落盘。
+    """
     meta = {"vocab": len(vocab), "kind": getattr(vocab, "kind", "char"),
             "ctx": ctx, "n": len(samples)}
+    if isinstance(samples, dict):
+        mp = os.path.join(_shard_dir(path), "meta.json")
+        with open(mp, encoding="utf-8") as f:
+            m = json.load(f)
+        m["vocab"], m["kind"] = meta["vocab"], meta["kind"]
+        with open(mp, "w", encoding="utf-8") as f:
+            json.dump(m, f)
+        return
+    torch.save(samples, path)
     with open(path + ".meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f)
 
 
 def _check_samples(path: str, vocab) -> None:
-    mp = path + ".meta.json"
+    sd_meta = os.path.join(_shard_dir(path), "meta.json")
+    mp = sd_meta if os.path.exists(sd_meta) else path + ".meta.json"
     if not os.path.exists(mp):
         return
     with open(mp, encoding="utf-8") as f:
@@ -56,6 +127,16 @@ def _check_samples(path: str, vocab) -> None:
             f"{os.path.basename(path)} 是 vocab={meta.get('vocab')}/"
             f"{meta.get('kind')} 建的，当前词表是 {now[0]}/{now[1]}："
             f"token id 与词表错位，请先 --dialogues-only 重建对话缓存")
+
+
+def _build_dialogues(vocab, ctx: int, path: str, max_dialogues: int,
+                     lccc_max: int, lccc_min_utt: int) -> dict:
+    """建对话缓存：一律分片落盘（全量 SFT 的样本列表放不进内存）。"""
+    meta = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
+                             lccc_max=lccc_max, lccc_min_utt=lccc_min_utt,
+                             shard_dir=_shard_dir(path))
+    _save_samples(meta, path, vocab, ctx)
+    return meta
 
 
 def prep(max_chars: int = 2_000_000, min_freq: int = 2,
@@ -85,13 +166,10 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
             print(f"[prep] memory dialogues={len(samples)} "
                   f"(vocab kept {len(vocab)}, ctx={ctx})")
             return
-        samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
-                                    lccc_max=lccc_max,
-                                    lccc_min_utt=lccc_min_utt)
-        _save_samples(samples, p["dialogues"], vocab, ctx)
-        n_multi = sum(int((s["x"] == 4).sum()) >= 2 for s in samples)
-        print(f"[prep] dialogues={len(samples)} 多轮={n_multi} "
-              f"({n_multi / max(len(samples), 1):.1%}) "
+        meta = _build_dialogues(vocab, ctx, p["dialogues"], max_dialogues,
+                                lccc_max, lccc_min_utt)
+        print(f"[prep] dialogues={meta['n']} 分片={len(meta['sizes'])} "
+              f"max_len={meta['max_len']} "
               f"(vocab kept {len(vocab)}, ctx={ctx})")
         return
     if corpus_only:
@@ -137,13 +215,10 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
     print(f"[prep] 编码语料 -> corpus.npy", flush=True)
 
     arr = C.build_corpus(vocab, max_chars=max_chars, out=p["corpus"])
-    samples = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
-                                lccc_max=lccc_max, lccc_min_utt=lccc_min_utt)
-    _save_samples(samples, p["dialogues"], vocab, ctx)
-    multi = sum(1 for s in samples if int((s["x"] == U).sum()) >= 2)
+    meta = _build_dialogues(vocab, ctx, p["dialogues"], max_dialogues,
+                            lccc_max, lccc_min_utt)
     print(f"[prep] vocab={len(vocab)} corpus={arr} tokens "
-          f"dialogues={len(samples)} ctx<={ctx} "
-          f"多轮={multi} ({multi / max(1, len(samples)) * 100:.1f}%)")
+          f"dialogues={meta['n']} 分片={len(meta['sizes'])} ctx<={ctx}")
 
 
 def _cfg(vocab: Vocab, small: bool, n_intent: int, big: bool = False,
@@ -299,15 +374,15 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     arr = np.load(p["corpus"])
     key = "dialogues_rec" if reconstruct else \
         ("dialogues_mem" if memory else "dialogues")
-    samples = torch.load(p[key], weights_only=False)
+    samples = _load_dialogues(p[key])
     _check_samples(p[key], vocab)
     # 重构训练时混入普通对话：否则模型只见过「检索轮 + 问答轮」，
     # 不带检索的 chat 变成分布外，会胡言乱语。
     # 检索记忆训练必须同时保留普通对话批：记忆样本里答案总在上下文，
     # 只喂它会饿死"自己生成"那条分支（库外退化成语料叙事体）。
-    plain = torch.load(p["dialogues"], weights_only=False) \
+    plain = _load_dialogues(p["dialogues"]) \
         if (reconstruct or memory) else []
-    if plain:
+    if len(plain):
         _check_samples(p["dialogues"], vocab)
     intents, labels = C.load_intents(vocab)
 
@@ -316,7 +391,8 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
         raise ValueError("检索记忆样本按 ctx=192 构建，--memory 不能配 --small")
     if reconstruct and cfg.ctx < 192:
         raise ValueError("重构样本按 ctx=192 构建，--reconstruct 不能配 --small")
-    max_len = max((len(s["x"]) for s in samples), default=0)
+    max_len = getattr(samples, "max_len", 0) or \
+        max((len(s["x"]) for s in samples), default=0)
     if max_len > cfg.ctx:
         print(f"[warn] 样本最长 {max_len} token > ctx={cfg.ctx}，训练会被截断；"
               f"请加 --ctx {max_len} 并与 prep --ctx 保持一致")

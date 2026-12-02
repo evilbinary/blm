@@ -5,11 +5,13 @@ from __future__ import annotations
 import collections
 import difflib
 import gzip
+import itertools
 import json
 import os
 import random
 
 import numpy as np
+import torch
 
 from .vocab import A, BOS, EOS, U, Vocab
 
@@ -415,17 +417,18 @@ def _is_sft(path: str) -> bool:
     return False
 
 
-def load_sft(path: str, max_dialogues: int = MYQA_MAX,
-             max_turns: int = 8) -> list[list[tuple[str, str]]]:
-    """SFT 多轮对话（moss / sft_t2t 的 `conversations`）。
+def iter_sft(path: str, max_dialogues: int = MYQA_MAX, max_turns: int = 8):
+    """SFT 多轮对话，逐条产出（moss / sft_t2t 的 `conversations`）。
 
+    全量 sft_t2t 有 400 万+ 行，整份读进 list 会吃掉十几 GB；这里流式 yield，
+    由 build_dialogues 决定攒多少、写哪个分片。
     截前 `max_turns` 轮，丢掉含广告/网址的样本，`max_dialogues` 封顶。
     """
-    out: list[list[tuple[str, str]]] = []
+    kept = 0
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             if n % 200000 == 0:
-                print(f"[sft] 已读 {n} 行, 保留 {len(out)} 段", flush=True)
+                print(f"[sft] 已读 {n} 行, 保留 {kept} 段", flush=True)
             line = line.strip()
             if not line:
                 continue
@@ -437,19 +440,31 @@ def load_sft(path: str, max_dialogues: int = MYQA_MAX,
                 continue
             if any(k in c for _, c in turns for k in LCCC_AD):
                 continue
-            out.append(turns)
-            if max_dialogues and len(out) >= max_dialogues:
-                break
-    return out
+            yield turns
+            kept += 1
+            if max_dialogues and kept >= max_dialogues:
+                return
+
+
+def load_sft(path: str, max_dialogues: int = MYQA_MAX,
+             max_turns: int = 8) -> list[list[tuple[str, str]]]:
+    return list(iter_sft(path, max_dialogues=max_dialogues,
+                         max_turns=max_turns))
 
 
 def load_conversations(path: str | None = None,
                        **kw) -> list[list[tuple[str, str]]]:
     """对话数据源：自动识别 my.jsonl（question/answer）与 SFT（conversations）。"""
+    return list(iter_conversations(path, **kw))
+
+
+def iter_conversations(path: str | None = None, max_dialogues: int = MYQA_MAX):
+    """同 load_conversations，但流式产出，供全量 SFT 建分片用。"""
     path = path or MYQA_SRC
     if os.path.exists(path) and _is_sft(path):
-        return load_sft(path, **kw)
-    return load_myqa(path=path, **kw)
+        yield from iter_sft(path, max_dialogues=max_dialogues)
+    else:
+        yield from load_myqa(path=path, max_dialogues=max_dialogues)
 
 
 def tail_at_turn(ids: list[int], ctx: int) -> int:
@@ -470,23 +485,37 @@ def tail_at_turn(ids: list[int], ctx: int) -> int:
 def build_dialogues(vocab: Vocab, ctx: int,
                     path: str | None = None,
                     max_dialogues: int = MYQA_MAX,
-                    lccc_max: int = 0, lccc_min_utt: int = 2) -> list[dict]:
+                    lccc_max: int = 0, lccc_min_utt: int = 2,
+                    shard_dir: str | None = None,
+                    shard_size: int = 50000):
     """每段对话 -> x / y / lm_mask / role，已按 ctx 截断。
 
     role: 0=用户, 1=助手, 2=收尾(EOS), -100=不计（<bos>）。
     lm_mask: 1=要预测的部分（助手内容 + 收尾），与 role 解耦——
              收尾既要计入 LM（学会停句），又是独立角色类别。
     lccc_max>0 时额外并入 LCCC 多轮对话（2–8 轮），让模型见过多轮上下文。
+
+    `shard_dir` 给定时**流式落盘**：每 `shard_size` 条存一个 .pt 分片，
+    返回 meta dict（含 n / sizes / max_len），内存只跟分片大小成正比。
+    全量 sft_t2t（400 万段级）必须走这条，否则样本列表会撑到几十 GB。
     """
-    samples = []
+    samples: list[dict] = []
+    shards: list[int] = []
+    max_len = 0
+    seen = 0
     step = 2000                        # 分块批量编码，BPE 下快 5–10 倍且内存可控
-    convs = load_conversations(path, max_dialogues=max_dialogues)
-    if lccc_max:
-        extra = load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
-        print(f"[dialogues] 并入 LCCC 多轮 {len(extra)} 段", flush=True)
-        convs = convs + extra
-    for lo in range(0, len(convs), step):
-        chunk = convs[lo:lo + step]
+
+    def _save_shard() -> None:
+        nonlocal samples
+        if not (shard_dir and samples):
+            return
+        os.makedirs(shard_dir, exist_ok=True)
+        torch.save(samples, os.path.join(shard_dir, f"{len(shards):05d}.pt"))
+        shards.append(len(samples))
+        samples = []
+
+    def _encode(chunk: list) -> None:
+        nonlocal samples, max_len
         enc = vocab.encode_batch([c for turns in chunk for _, c in turns])
         j = 0
         for turns in chunk:
@@ -520,9 +549,38 @@ def build_dialogues(vocab: Vocab, ctx: int,
 
             if lm_mask.sum() == 0:
                 continue
+            max_len = max(max_len, len(x))
             samples.append({"x": x, "y": y, "lm": lm_mask, "role": role_arr})
-        if lo and lo % 20000 == 0:
-            print(f"[dialogues] {lo}/{len(convs)}", flush=True)
+            if shard_dir and len(samples) >= shard_size:
+                _save_shard()
+
+    it = iter_conversations(path, max_dialogues=max_dialogues)
+    if lccc_max:
+        extra = load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
+        print(f"[dialogues] 并入 LCCC 多轮 {len(extra)} 段", flush=True)
+        it = itertools.chain(extra, it)
+    buf: list = []
+    for turns in it:
+        buf.append(turns)
+        seen += 1
+        if len(buf) >= step:
+            _encode(buf)
+            buf = []
+            if seen % 20000 < step:
+                print(f"[dialogues] {seen} 段, 样本 {sum(shards) + len(samples)}",
+                      flush=True)
+    if buf:
+        _encode(buf)
+
+    if shard_dir:
+        _save_shard()
+        meta = {"kind": "shards", "n": sum(shards), "sizes": shards,
+                "ctx": ctx, "max_len": max_len}
+        os.makedirs(shard_dir, exist_ok=True)
+        with open(os.path.join(shard_dir, "meta.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(meta, f)
+        return meta
     return samples
 
 
