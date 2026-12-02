@@ -276,8 +276,12 @@ def _step_loss(model: BrainNet, x, y, lm, role,
 def _save(model: BrainNet, opt, cfg: Config, step: int, path: str,
           stage: str = "", quiet: bool = False) -> None:
     state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    # 先写临时文件再原子替换：中途被打断时旧 ckpt 仍然是完整的，
+    # 否则直接写目标文件会留下半个 zip（torch.load 报 failed finding central directory）
+    tmp = path + ".tmp"
     torch.save({"cfg": cfg.to_dict(), "state": state,
-                "opt": opt.state_dict(), "step": step, "stage": stage}, path)
+                "opt": opt.state_dict(), "step": step, "stage": stage}, tmp)
+    os.replace(tmp, path)
     if not quiet:
         print(f"[save] {path} step={step}")
 
