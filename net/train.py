@@ -364,14 +364,22 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
           save_every: int = 200, big: bool = False,
           memory: bool = False, reconstruct: bool = False,
           shape: dict | None = None, corpus_ratio: float = 0.5,
-          epochs: float = 0.0) -> None:
+          epochs: float = 0.0, stream: str | None = None) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
     torch.set_num_threads(min(8, os.cpu_count() or 4))
     p = _paths()
     vocab = Vocab.load(p["vocab"])
-    arr = np.load(p["corpus"])
+    if stream == "auto":                       # 默认：直接读原始 jsonl
+        stream = C.CORPUS_SRC
+    if stream and not os.path.exists(stream):
+        if os.path.exists(p["corpus"]):
+            print(f"[stream] {stream} 不存在，回退离线 corpus.npy", flush=True)
+            stream = None
+        else:
+            raise FileNotFoundError(f"在线语料不存在：{stream}")
+    arr = None if stream else np.load(p["corpus"])
     key = "dialogues_rec" if reconstruct else \
         ("dialogues_mem" if memory else "dialogues")
     samples = _load_dialogues(p[key])
@@ -452,13 +460,21 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
             print(f"[epoch] 样本 {len(samples)} × {epochs:g} 轮，每步取 "
                   f"{dlg_per_step} 条 → {steps} 步（无放回打乱，每轮全覆盖）")
 
+    scorp = C.StreamCorpus(stream, vocab, cfg.ctx) if stream else None
+    if scorp:
+        print(f"[stream] 在线语料 {stream}：{len(scorp.anchors)} 个锚点，"
+              f"不读 corpus.npy（每步现取现编）", flush=True)
+
+    def _corp(k: int):
+        return scorp.batch(k) if scorp else _corpus_batch(arr, cfg.ctx, k)
+
     def _dlg(lst, sampler, k, align=False):
         return _dialogue_batch(lst, cfg.ctx, k, align=align,
                                pick=sampler.next(k) if sampler else None)
 
     for i in range(1, steps + 1):
         if stage == "lm":
-            x, y, m, r = _corpus_batch(arr, cfg.ctx, bs)
+            x, y, m, r = _corp(bs)
             total, stats = _step_loss(model, x, y, m, r)
             stats["bpc"] = stats["lm"] / 0.6931
         else:
@@ -486,7 +502,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
                 else:
                     xd, yd, md, rd = _dlg(samples, sampler, half)
                     td, sd = _step_loss(model, xd, yd, md, rd)
-            xc, yc, mc, rc = _corpus_batch(arr, cfg.ctx, bs - half)
+            xc, yc, mc, rc = _corp(bs - half)
             tc, sc = _step_loss(model, xc, yc, mc, rc)
             total = td + tc
             # 角色/置信只取对话批：语料批没有角色标签、置信口径也不同，

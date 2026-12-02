@@ -482,6 +482,82 @@ def tail_at_turn(ids: list[int], ctx: int) -> int:
     return pos if pos < len(ids) - 1 else start
 
 
+class StreamCorpus:
+    """在线语料：直接读 jsonl 原文、按样本 tokenize，跳过离线 corpus.npy。
+
+    一次性短训（几小时 GPU）时，离线编码要十几分钟且占 3.6GB 磁盘；这里改为
+    训练时现取现编：每个样本随机落一个锚点，读 `block` 行拼够 ctx+1 个 token。
+    代价是每个 epoch 重新 tokenize，但样本级开销 ≈ 步时的 1%（bs32×512 ≈ 16k token）。
+    多 epoch 长训仍应用离线 `corpus.npy`（一遍编码反复用）。
+    """
+
+    def __init__(self, path: str, vocab: Vocab, ctx: int, block: int = 8,
+                 anchor_every: int = 8, seed: int = 0):
+        self.path, self.vocab, self.ctx = path, vocab, ctx
+        self.block, self.seed = block, seed
+        self.rng = random.Random(seed)
+        self.anchors = self._index(anchor_every)
+
+    def _index(self, every: int) -> list[int]:
+        """扫一遍文件记行首偏移（每 every 行一个锚点），8GB 约 20–40 秒。"""
+        anchors: list[int] = []
+        with open(self.path, "rb") as f:
+            off = 0
+            for i, line in enumerate(f):
+                if i % every == 0:
+                    anchors.append(off)
+                off += len(line)
+        if not anchors:
+            raise ValueError(f"{self.path} 没有可用行")
+        return anchors
+
+    def _ids(self, f, pos: int) -> list[int]:
+        f.seek(pos)
+        texts: list[str] = []
+        for _ in range(self.block):
+            raw = f.readline()
+            if not raw:
+                break
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get("text") or "\n".join(c for _, c in _turns_of(obj))
+            if t:
+                texts.append(t)
+        if not texts:
+            return []
+        ids: list[int] = []
+        for seq in self.vocab.encode_batch(texts):
+            ids.extend(seq)
+        return ids
+
+    def batch(self, bs: int):
+        ctx = self.ctx
+        x = np.zeros((bs, ctx), dtype=np.int64)
+        y = np.zeros((bs, ctx), dtype=np.int64)
+        got, tries = 0, 0
+        with open(self.path, "rb") as f:
+            while got < bs and tries < bs * 20:
+                tries += 1
+                ids = self._ids(f, self.rng.choice(self.anchors))
+                if len(ids) < ctx + 1:
+                    continue
+                s = self.rng.randrange(0, len(ids) - ctx)
+                x[got] = ids[s:s + ctx]
+                y[got] = ids[s + 1:s + ctx + 1]
+                got += 1
+        if got < bs:                       # 兜底：重复已有样本填满
+            for i in range(got, bs):
+                x[i], y[i] = x[max(got - 1, 0)], y[max(got - 1, 0)]
+        m = np.ones((bs, ctx), dtype=np.float32)
+        r = np.full((bs, ctx), -100, dtype=np.int64)
+        return (torch.from_numpy(x), torch.from_numpy(y),
+                torch.from_numpy(m), torch.from_numpy(r))
+
+
 def build_dialogues(vocab: Vocab, ctx: int,
                     path: str | None = None,
                     max_dialogues: int = MYQA_MAX,

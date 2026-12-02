@@ -60,6 +60,13 @@ def main() -> None:
     pt.add_argument("--epochs", type=float, default=0.0,
                     help="joint 阶段按轮数跑：无放回打乱，每轮覆盖全部对话样本，"
                          "步数自动换算（优先于 --steps）")
+    pt.add_argument("--stream", nargs="?", const="auto", default="auto",
+                    metavar="JSONL",
+                    help="在线语料（默认开，不读 corpus.npy）：不给路径时用 "
+                         "BLM_CORPUS/默认语料；指定路径则用它")
+    pt.add_argument("--no-stream", dest="stream", action="store_const",
+                    const=None,
+                    help="改用离线 corpus.npy（多 epoch 长训，省重复 tokenize）")
     pt.add_argument("--resume", action="store_true")
     pt.add_argument("--save-every", type=int, default=200)
     pt.add_argument("--memory", action="store_true",
@@ -124,7 +131,8 @@ def main() -> None:
         trainer.train(a.stage, a.steps, a.bs, a.lr, a.small, a.resume,
                       save_every=a.save_every, big=a.big, memory=a.memory,
                       reconstruct=a.reconstruct, shape=shape,
-                      corpus_ratio=a.corpus_ratio, epochs=a.epochs)
+                      corpus_ratio=a.corpus_ratio, epochs=a.epochs,
+                      stream=a.stream)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,

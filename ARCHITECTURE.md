@@ -414,6 +414,28 @@ python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt blm/artifacts_big/
 代价：全量对话分片约 30GB 磁盘（`MAX_DLG=0`）；只要 1 个 epoch 的 joint
 （16 条/步 × 12k 步 ≈ 19 万条）时，`MAX_DLG=200000` 就够，磁盘降到约 2GB。
 
+#### 14.1.3 在线语料 `--stream`（跳过 corpus.npy）
+
+逐条 tokenize，没有离线编码阶段。blm 的
+`corpus.npy` 是为「一遍编码、多 epoch 复用」设计的，代价是首次十几分钟。
+
+短训（几小时 GPU、单次会话）时这个前置成本不划算，于是加 `C.StreamCorpus`：
+
+- 起训前扫一遍 jsonl 记录行首偏移（每 8 行一个锚点，7.8GB 约 20–40 秒）；
+- 每个样本随机取一个锚点，读 8 行、`encode_batch` 拼够 `ctx+1` 个 token，
+  再随机切窗口；bs32×ctx512 的 tokenize 开销约 10ms/步，相对 2s/步可忽略；
+- 代价是每 epoch 重新 tokenize，所以**多 epoch 长训仍用离线语料**。
+
+用法：
+
+```bash
+python -m blm.run train --stage lm --steps 6000 --bs 32 --ctx 512 \
+  --d 768 --n-layer 8 --n-head 8 --stream blm/data/pretrain_t2t.jsonl
+```
+
+实测（本地 CPU，mini 语料 1.2GB）：158,780 个锚点，lm 3 步 5 秒、joint 2 步 6 秒，
+两种 stage 都正常出 loss。只要求 `vocab.json` 存在，不再需要 `corpus.npy`。
+
 ## 15. 修正 role / conf 口径
 
 §14 说"`role_acc 0.48` 是平台，看不出头是否在学"——查代码发现是**口径 bug**，不是头没学。
