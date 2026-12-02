@@ -212,7 +212,8 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
         vocab = Vocab.build(texts, min_freq=min_freq)
         vocab.save(p["vocab"])
         del texts
-    print(f"[prep] 编码语料 -> corpus.npy", flush=True)
+    if not skip_corpus:
+        print(f"[prep] 编码语料 -> corpus.npy", flush=True)
 
     if skip_corpus:                       # 训练走 --stream，不需要离线 token 流
         arr = "跳过（训练用 --stream 读原始 jsonl）"

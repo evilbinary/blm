@@ -426,15 +426,21 @@ python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt blm/artifacts_big/
   再随机切窗口；bs32×ctx512 的 tokenize 开销约 10ms/步，相对 2s/步可忽略；
 - 代价是每 epoch 重新 tokenize，所以**多 epoch 长训仍用离线语料**。
 
-用法：
+用法（**默认就是在线**，不用加参数）：
 
 ```bash
 python -m blm.run train --stage lm --steps 6000 --bs 32 --ctx 512 \
-  --d 768 --n-layer 8 --n-head 8 --stream blm/data/pretrain_t2t.jsonl
+  --d 768 --n-layer 8 --n-head 8            # 默认 --stream，路径取 BLM_CORPUS
+python -m blm.run train --stage joint ... --no-stream   # 多 epoch 长训走离线
+python -m blm.run prep --bpe 16000 --no-corpus ...      # prep 不建 corpus.npy
 ```
 
+- `--stream` 不带路径时用 `BLM_CORPUS`（默认语料），给路径则用它；
+- `--no-stream` 回退离线 `corpus.npy`（文件不存在直接报错，不静默）；
+- 指定的 jsonl 不存在但 `corpus.npy` 在时，自动回退并打印一行提示。
+
 实测（本地 CPU，mini 语料 1.2GB）：158,780 个锚点，lm 3 步 5 秒、joint 2 步 6 秒，
-两种 stage 都正常出 loss。只要求 `vocab.json` 存在，不再需要 `corpus.npy`。
+两种 stage 都正常出 loss；删掉 `corpus.npy` 后仍可训练（`prep --no-corpus` 的最小产物）。
 
 ## 15. 修正 role / conf 口径
 
