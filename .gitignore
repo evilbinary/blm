@@ -7,3 +7,5 @@ __pycache__/
 artifacts_bpe/
 net/brain.py
 artifacts_rope/*
+artifacts_qa/
+artifacts_big

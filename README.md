@@ -59,6 +59,12 @@ prep ──▶ corpus.npy + dialogues*.pt
 
 特殊 token 固定占 id 0–5：`<pad> <unk> <bos> <eos> <u> <a>`。
 
+> ⚠️ **做多轮对话时不要带 `--memory`。** memory 样本是
+> `<u>Q<a>RET<eos><u>Q<a>GOLD`，`RET` 与 `GOLD` 讲同一个事实，导致「照抄上一段
+> `<a>`」成为合法解；训完模型会把历史里的回答原样抄到新位置，1/3 轮历史的探针
+> dice 从 0.047 掉到 0.004。详见 `ARCHITECTURE.md` §31。修好样本构造之前，
+> 单轮检索与多轮对话只能二选一。
+
 ## 规模参考
 
 | 配置 | d / L / H | ctx | 参数量（字符级） | 用途 |
@@ -312,19 +318,26 @@ nohup python -m blm.run train --stage joint --memory \
     --steps 4000 --bs 16 --lr 5e-5 --save-every 1000 \
     > $BLM_ARTIFACTS/joint_mem.log 2>&1 &
 ```
+
+> 这一步产出的 ckpt 不能直接用来做多轮（会抄上一轮回答），要做多轮请回到第 4 步
+> 的纯对话权重，或等 memory 样本修好。见 `ARCHITECTURE.md` §31。
+
 ### 6.多轮
 
 ```bash
 # 重建对话缓存（只动用对话，不碰语料/词表）
-python -m blm.run prep --dialogues-only --with-lccc 20000 --lccc-min-utt 3
+python -m blm.run prep --dialogues-only --with-lccc 20000 --lccc-min-utt 4
 
 # 之后正常续训
 python -m blm.run train --stage joint --resume --steps 4000 --lr 5e-5
 
 python -m blm.run chat --multi-turn          # 多轮对话
-python -m blm.run prep --dialogues-only --with-lccc 20000 --lccc-min-utt 3
 
 ```
+
+`--lccc-min-utt 4` 是关键：LCCC 里 2 段的单轮有 364 万条，`min-utt 2/3` 会把它们
+全拉进来（和 `my.jsonl` 同质），只有 `4` 才是「≥2 轮」的真多轮（约 93.6 万条）。
+另外多轮训练**不要**带 `--memory`，理由见 `ARCHITECTURE.md` §31。
 
 ### 7. 验收
 
