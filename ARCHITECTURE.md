@@ -155,7 +155,7 @@ blm/
     sample.py     采样与对话
     retrieval.py  外部事实记忆（bigram 检索，无参）
     eval.py       留出问法 / 库内库外评估
-  smoke/          冒烟脚本（copy_memory / reconstruct / retrieval_hit）
+  smoke/          冒烟脚本（copy_memory / reconstruct / retrieval_hit / holdout_ce）
   run.py          CLI
   artifacts/
     vocab.json
@@ -321,12 +321,14 @@ python -m blm.run train --stage joint --steps 600 --bs 16 --lr 1e-4 --big --resu
 
 结论：
 
-- **容量不是瓶颈。** 参数放大 2.66 倍，`lm_dlg`/`bpc`/`role_acc`/`conf` 全部落在同一平台，
-  数值与小模型几乎一致，平台没有下移。
+- **~~容量不是瓶颈~~（已被 §14.1 的 held-out 测量推翻）。** 参数放大 2.66 倍，`lm_dlg`/`bpc`/`role_acc`/`conf` 全部落在同一平台，
+  数值与小模型几乎一致，平台没有下移。但本次实验 **D 与步数都没变**（大模型每参数
+  只分到 0.28 token，小模型 1.15），属于"同预算换大模型"，不是 scaling 检验。
 - 唯一变化是**收敛更快**：大模型 lm 段 800 步就到 bpc 5.57，小模型要 1540+600 步才到 5.54。
   同地板、更快到，是"容量够用、被数据/目标卡住"的典型信号。
 - eval 无质变，大模型还出现复读（"哈哈哈哈…"、"……"长串）。这是数据分布问题
-  （LCCC 高熵、超短回复、"嗯/谢谢"高频），不是容量问题。
+  （LCCC 高熵、超短回复、"嗯/谢谢"高频），**在这一组数据上是真的**，但它只说明"同 D 下
+  换大模型不解决数据分布"，不能推广成"扩大无效"。反例见 §14.1。
 - 瓶颈定位：**数据 + 目标/口径**，不是参数。具体是 LCCC 未过滤（长尾、广告、复读），
   以及 `role_acc`（3 类且只在边界 token）、`conf`（启发式目标非 ECE）、`lm_dlg`
   （只学 assistant 高频短句）三个口径看不出功能头是否在学。
@@ -335,9 +337,54 @@ python -m blm.run train --stage joint --steps 600 --bs 16 --lr 1e-4 --big --resu
 
 1. 过滤 LCCC：2–4 轮、回复 5–50 字、去广告/复读，降对话熵；
 2. 修 role/conf 口径（role 边界加权或降类、conf 换 ECE）再判断各功能头；
-3. 换数据/目标是涨指标的方向；继续加参数或加步数已无意义（已平台且出现复读）。
+3. 换数据/目标是涨指标的方向；~~继续加参数或加步数已无意义~~（**此判断错误**，见 §14.1：
+   N 与 D 同步扩大时 held-out CE 降了 1.04 nats）。
 
 产物：`ckpt.pt` 现为大模型 step 1400；小模型备份 `ckpt_5m_2140.pt`。
+
+### 14.1 更正：held-out 测量证明扩大有效
+
+§14 的结论"容量不是瓶颈"是**过度解读**：它只测了"同 D、同步数下放大 N"，大模型每参数
+分到的 token 更少（0.28 vs 1.15），等价于把它推离 compute-optimal，本来就该不涨。
+真正的判据是 **N 和 D 一起扩之后的 held-out CE**。
+
+测量工具：`python -m blm.smoke.holdout_ce`（见 §14.1.1）。held-out 取自语料源
+`pretrain_t2t_mini.jsonl` **前 5000 万字符之后**的文本——`prep` 总是从文件开头顺序消费，
+`--max-chars` 之后的内容模型必然没见过，是同分布的真实留出。
+
+| ckpt | 参数 | 训练步 | 训练窗口 CE | held-out CE | gap | token/参数 |
+|---|---|---|---|---|---|---|
+| `artifacts_bpe/ckpt_base21800`（abs） | 6.34M | 21,800 | 4.157 | **4.318** | +0.161 | 10.6 |
+| `artifacts_big/ckpt`（rope） | 16.14M | 70,000 | 3.009 | **3.274** | +0.264 | 13.3 |
+
+- held-out CE **−1.045 nats（−24%）**，perplexity **75.1 → 26.4（2.84×）**；
+- 两档 token/参数比接近（10.6 vs 13.3），不是靠多跑步数堆出来的；
+- gap 只有 +0.16 / +0.26，说明大模型不是靠记忆，是真泛化更好；
+- 位置编码的贡献可排除：§29.5 同架构实测 abs→rope 只有 −0.09 nats，其余 ≈0.95 nats 来自 N+D。
+
+结论：**在这个区间，扩大（N 与 D 同步）是有效的**；卡住指标的是数据形态与目标，
+不是"容量已经够了"。§14 的"放大到此为止"作废。
+
+仍未证明的部分：两个点只能定方向，定不了斜率。需要第 3 个点（N≈32M、D≈600M）才能
+拟合 `L(N,D)` 的指数，判据先写死：
+
+| 第 3 点 held-out CE | 判定 |
+|---|---|
+| ≤ 3.02（比 16.1M 再降 ≥0.25 nats） | scaling 在 6–30M 段成立，路线改为规模化 |
+| 3.17–3.27（再降 <0.1 nats） | 已进平台，回到数据形态/目标这条线 |
+
+#### 14.1.1 工具与口径
+
+```bash
+python -m blm.smoke.holdout_ce                        # 默认 <art>/ckpt.pt
+python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt ckpt_base21800.pt
+python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt blm/artifacts_big/ckpt.pt
+```
+
+- 只量**纯生成头** CE（`out["logits"]`），不含复制头混合；训练日志里的 `lm`/`bpc`
+  含复制混合，绝对值低约 0.26 nats，两者不可直接比；
+- 两侧窗口数、上下文长度、随机种子固定（512 / ckpt 的 ctx / 1 与 0），换模型只换权重；
+- `gap = heldout - train`：明显为正说明还有记忆成分，接近 0 且都高说明泛化到底。
 
 ## 15. 修正 role / conf 口径
 

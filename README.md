@@ -536,7 +536,19 @@ python -m blm.smoke.retrieval_hit                       # 检索命中率
 python -m blm.smoke.copy_memory --mode copy --steps 3000 # 指针/门控是否可学
 python -m blm.smoke.reconstruct --mode copy --ckpt artifacts/ckpt.pt --greedy 12
 python -m blm.smoke.mix_chat --mix 0|1 --steps 1200     # 混训对比（1.46M，CPU 可跑）
+python -m blm.smoke.holdout_ce                          # 训练窗口 vs 未见过语料尾部的 CE
 ```
+
+`holdout_ce` 是唯一能回答"模型是真的变强了，还是只是见了更多数据"的指标：它从语料源
+`--max-chars` 之后取文本（`prep` 顺序消费，这段必然没见过），量纯生成头 CE。跑法：
+
+```bash
+python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt ckpt_base21800.pt
+python -m blm.smoke.holdout_ce --art blm/artifacts_bpe --ckpt blm/artifacts_big/ckpt.pt
+```
+
+实测（`ARCHITECTURE.md` §14.1）：6.34M → 16.14M、D 同步扩大后 held-out CE
+4.318 → 3.274（−1.04 nats，ppl 75.1 → 26.4）。
 
 ## 已知边界
 

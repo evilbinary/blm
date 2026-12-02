@@ -83,7 +83,8 @@ def main() -> None:
 
     ck_path = a.ckpt or "ckpt.pt"
     if not os.path.isabs(ck_path):
-        ck_path = os.path.join(a.art, ck_path)
+        # 先按当前目录解析（如 blm/artifacts_big/ckpt.pt），找不到再当 <art>/ 下的文件名
+        ck_path = ck_path if os.path.exists(ck_path) else os.path.join(a.art, ck_path)
     vocab = load_vocab(os.path.join(a.art, "vocab.json"))
     ck = torch.load(ck_path, map_location="cpu", weights_only=False)
     cfg = Config.from_dict(ck["cfg"])
