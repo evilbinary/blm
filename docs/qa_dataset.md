@@ -170,6 +170,6 @@ lm_dlg=2.464 lm_corpus=2.880 bpc=3.855 intent_acc=1.000
 ## 10. 下一步（按性价比）
 
 1. 去重 + 过滤套话（27.4 万 → 约 24 万），消掉目标冲突；
-2. 掺 `blm/data/chat_data.jsonl`（1500 轮真实闲聊，约 10%）补寒暄；
+2. 掺 `blm/data/yuki_ruozhiba_1.5k.jsonl`（1500 轮真实闲聊，原 `chat_data.jsonl` 副本，约 10%）补寒暄；
 3. 用 `--epochs N` 代替 `--steps`，保证每轮覆盖全部样本（见 `ARCHITECTURE.md` §32）；
 4. 事实题走检索（需先修记忆样本构造，`ARCHITECTURE.md` §31）。

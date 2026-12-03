@@ -16,8 +16,7 @@
 | `lccc/lccc_base_{train,valid,test}.jsonl.gz` | LCCC base（CDial-GPT）<br>https://github.com/thu-coai/CDial-GPT | MIT；train 370 MB / valid 1.1 MB / test 0.5 MB |
 | `sft_t2t_mini.jsonl` | minimind 数据集（ModelScope）<br>https://www.modelscope.cn/datasets/gongjy/minimind_dataset | 完整版 `sft_t2t.jsonl` 14.10 GB，本地是 mini 子集 1.74 GB；HuggingFace 镜像 https://huggingface.co/datasets/jingyaogong/minimind_dataset |
 | `pretrain_t2t_mini.jsonl` | 同上（minimind） | 完整版 `pretrain_t2t.jsonl` 8.28 GB，本地 mini 子集 1.24 GB |
-| `chat_data.jsonl` | 内部人设闲聊（1,500 轮） | 本地 851 KB |
-| `yuki_ruozhiba_1.5k.jsonl` | 名字指向「弱智吧」数据集，但内容与 `chat_data.jsonl` **MD5 完全相同**（`DD0DA5DB…`） | 实为副本；原始出处待补 |
+| `yuki_ruozhiba_1.5k.jsonl` | ModelScope：<br>https://www.modelscope.cn/datasets/DanKe123abc/yuki_ruozhiba_1.5k | 1,500 轮人设闲聊；内容与已删除的 `blm/data/chat_data.jsonl` **MD5 完全相同**（`DD0DA5DB…`） |
 | `agent_rl.jsonl` / `agent_rl_math.jsonl` | minimind 数据集（ModelScope）：<br>https://www.modelscope.cn/datasets/gongjy/minimind_dataset | Agent/工具调用轨迹；空消息 2.08%、问句重复 28.6%、套话 13.5%，**不进入正式配方** |
 | `mz/hlm.txt` / `hlm.clean.txt` | 《红楼梦》公版文本，本地转存 | 无网络地址登记；85.1 万字 |
 | `mz/xyj.txt` / `xyj.clean.txt` | 《西游记》公版文本，本地转存 | 无网络地址登记；80.2 万字 |
@@ -26,8 +25,9 @@
 复现 minimind 数据的脚本：`blm/kit/prep_mm.sh`（`DOWNLOAD=1` 会按 `gongjy/minimind_dataset`
 下载完整版，约 23 GB；`SKIP_CORPUS=0` 才会额外编码 `corpus.npy`）。
 
-**`yuki_ruozhiba_1.5k.jsonl` 是 `chat_data.jsonl` 的副本（MD5 相同），出处随
-`chat_data.jsonl`；其余数据出处均已登记。**
+**`blm/data/chat_data.jsonl` 已删除；同内容的 `yuki_ruozhiba_1.5k.jsonl` 保留，
+两者 MD5 相同（`DD0DA5DB…`）。`yuki` 出处为 ModelScope
+`DanKe123abc/yuki_ruozhiba_1.5k`，使用前仍需自行确认许可。**
 
 ## 2. 体检表
 
@@ -40,7 +40,6 @@
 |---|---|---|---|---|---|---|---|
 | **my.jsonl** | 274,148 | 1.0 | 0.02% | 9.8% | 4.1% | 86.5% | 45 字 |
 | **lccc_base_train** | 690 万段级 | 3.8 | 0.00% | 4.8% | 0.0% | 56%* | — |
-| chat_data.jsonl | 1,500 | 2.0 | 0% | 0.0% | 1.1% | 78.7% | 140 字 |
 | yuki_ruozhiba_1.5k | 1,500 | 2.0 | 0% | 0.0% | 1.1% | 78.7% | 140 字 |
 | agent_rl.jsonl | 8 万级 | 5.0 | 2.08% | 28.6% | 13.5% | 73.2% | 119 字 |
 | agent_rl_math.jsonl | — | 3.0 | 0% | 2.9% | 0% | 17.4% | — |
@@ -74,12 +73,13 @@
 - 用法：过滤后作为多轮来源，**占比不宜超过 30%**（§29 §31 的教训：LCCC 风格会
   把模型带成「闲聊角色」）。
 
-### 3.3 chat_data.jsonl
+### 3.3 yuki_ruozhiba_1.5k.jsonl（原 chat_data 副本）
 
-- 1,500 轮真实人设闲聊，2 轮/条，答案平均 140 字，套话 1.1%；
+- 1,500 轮人设闲聊，2 轮/条，答案平均 140 字，套话 1.1%，中文 78.7%；
 - 用途：补冷启动寒暄与人设，10% 左右配比；
-- **注意：`yuki_ruozhiba_1.5k.jsonl` 与它 MD5 完全相同（`DD0DA5DB…`），是同一
-  文件的副本，不能叠加计为两份数据。**
+- **注意：`blm/data/chat_data.jsonl` 已删除，本文件与之内容完全一致
+  （MD5 `DD0DA5DB…`），是同一份数据。出处：ModelScope
+  `DanKe123abc/yuki_ruozhiba_1.5k`（https://www.modelscope.cn/datasets/DanKe123abc/yuki_ruozhiba_1.5k）。**
 
 ### 3.4 agent_rl.jsonl / agent_rl_math.jsonl（不建议）
 
@@ -121,9 +121,9 @@
 ## 4. 推荐配比
 
 ```
-对话：my.jsonl 去重 24.7 万（70%） + lccc_base_train 过滤后（20%） + chat_data（10%）
+对话：my.jsonl 去重 24.7 万（70%） + lccc_base_train 过滤后（20%） + yuki_ruozhiba_1.5k（10%，原 chat_data）
 语料：pretrain_t2t_mini 为主 + mz 清洗后 10%（自然语料对照）
-不用：sft_t2t_mini、agent_rl*、yuki（与 chat_data 重复）、tinyshakespeare
+不用：sft_t2t_mini、agent_rl*、tinyshakespeare
 ```
 
 判据（沿用 `ARCHITECTURE.md` §30 的位置分桶 ΔCE）：
