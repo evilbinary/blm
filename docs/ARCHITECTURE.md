@@ -89,7 +89,7 @@ L = CE_lm(assistant 位)
 
 | 数据     | 路径                                                         | 用途          |
 | ------ | ---------------------------------------------------------- | ----------- |
-| 预训练语料  | `e:\workspace\yac\app\llm\pretrain_t2t_mini.jsonl`（1.18GB） | 语言底子        |
+| 预训练语料  | `blm\data\pretrain_t2t_mini.jsonl`（1.18GB） | 语言底子        |
 | 对话（人设） | 原 `chat_data.jsonl`（1500 轮，带人设）；本地已删，同内容见 `blm/data/yuki_ruozhiba_1.5k.jsonl` | 对话/轮次/置信 |
 | 对话（通用） | LCCC base valid+test（3 万段，取 2 万）→ `blm/data/lccc/`         | 通用闲聊，扩大问法覆盖 |
 

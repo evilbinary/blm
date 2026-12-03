@@ -21,7 +21,7 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(f"BLM_{name}") or os.environ.get(f"E7_{name}") or default
 
 
-CORPUS_SRC = _env("CORPUS", r"e:\workspace\yac\app\llm\pretrain_t2t_mini.jsonl")
+CORPUS_SRC = _env("CORPUS", r"blm\data\pretrain_t2t_mini.jsonl")
 # 纯文本语料的扩展名（按空行切段，而不是按 JSON 行）
 PLAIN_EXT = (".txt", ".text", ".md")
 DIALOGUE_SRC = _env("DIALOGUE", r"e:\workspace\yac\app\llm\chat_data.jsonl")
