@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import zlib
 
 import numpy as np
 import torch
@@ -910,11 +911,20 @@ def q_template(q: str) -> str:
     return _RANK_ENT.sub("", q.strip())[:12]
 
 
+def rank_probe_key(k: str) -> bool:
+    """模板键是否留给探针（固定规则：crc32 % 5 == 0，约 1/5）。
+
+    训练组不含这些模板，探针只在它们上测 —— 否则"排序能力涨了"可能只是
+    把那 400 组背下来了（my.jsonl 只有 1 万多种问句，背得动）。
+    """
+    return zlib.crc32(k.encode("utf-8")) % 5 == 0
+
+
 def mine_rank_pairs(pairs: list[tuple[str, str]], max_pairs: int = 40000,
                     seed: int = 0, min_a: int = 4, max_a: int = 60,
                     min_ratio: float = 0.6, max_ratio: float = 1.6,
                     max_a_sim: float = 0.5, group_max: int = 40,
-                    scan: int = 0) -> list[dict]:
+                    scan: int = 0, probe: bool = False) -> list[dict]:
     """从真实问答里挖 (Q, A+, A-) 三元组，**不合成任何文本**。
 
     A- 是"另一条问题的真实答案"，模型只在排序目标里见到它，不会被要求生成它。
@@ -922,6 +932,7 @@ def mine_rank_pairs(pairs: list[tuple[str, str]], max_pairs: int = 40000,
     - 问句首 2 字不同 ⇒ 实体不同，答错才是真的错；
     - 答案长度比 0.6–1.6 ⇒ 不让长度成为判别捷径（s 已按 token 平均）；
     - 答案 bigram 相似 < 0.5 ⇒ 排除"同一事实换个说法"，那种负例本身不算错。
+    `probe=True` 只取 `rank_probe_key` 命中的模板（训练组默认不含它们）。
     """
     rng = random.Random(seed)
     pool = [(q.strip(), a.strip()) for q, a in pairs
@@ -932,7 +943,8 @@ def mine_rank_pairs(pairs: list[tuple[str, str]], max_pairs: int = 40000,
         g = groups[q_template(q)]
         if len(g) < group_max:
             g.append((q, a))
-    keys = [k for k, v in groups.items() if len(v) >= 3]
+    keys = [k for k, v in groups.items()
+            if len(v) >= 3 and rank_probe_key(k) == probe]
     rng.shuffle(keys)
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()

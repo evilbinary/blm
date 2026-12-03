@@ -74,7 +74,7 @@ def main() -> None:
           f"stage={ck.get('stage') or '未知'}")
 
     triples = C.mine_rank_pairs(C.load_qa_pairs(max_dialogues=0),
-                                max_pairs=a.n, scan=a.scan)
+                                max_pairs=a.n, scan=a.scan, probe=True)
     if not triples:
         print("[rank] 没挖到负例：检查 my.jsonl 是否可读")
         return
