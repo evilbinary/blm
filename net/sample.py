@@ -114,11 +114,14 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                 for t in set(gen_ids):
                     logits[t] = logits[t] / rep_penalty if logits[t] > 0 \
                         else logits[t] * rep_penalty
-            # 禁重复仍扫**全序列**：它防的是"整段复读"，跨轮重复同样是循环，
-            # 只看本轮会放过"把上一轮答案原样再答一遍"。
+            # 禁重复默认扫**全序列**：它防的是"整段复读"，跨轮重复同样是循环。
+            # 但检索模式下上下文里本来就有标准答案，全序列扫描会把"照抄答案"
+            # 判成重复（"济南是山东省的"里的 `济南是` 已在上下文出现两次），
+            # 于是把答案字全部屏蔽、输出跑偏。此时传 scope="gen" 只扫生成区。
             if no_repeat and len(ids) >= no_repeat:
                 prefix = tuple(ids[-(no_repeat - 1):])
-                for i in range(len(ids) - no_repeat + 1):
+                start = base if no_repeat_scope == "gen" else 0
+                for i in range(start, len(ids) - no_repeat + 1):
                     if tuple(ids[i:i + no_repeat - 1]) == prefix:
                         logits[ids[i + no_repeat - 1]] = float("-inf")
             logits = logits / max(temp, 1e-3)
@@ -195,13 +198,15 @@ def _conf_stat(confs: list[float], fallback: float) -> tuple[float, float]:
 def reply(model: BrainNet, vocab: Vocab, history: list[int],
           max_new: int = 80, temp: float = 0.8, top_k: int = 40,
           top_p: float = 0.9, rep_penalty: float = 1.3,
-          no_repeat: int = 3, min_new: int = 2
+          no_repeat: int = 3, min_new: int = 2,
+          no_repeat_scope: str = "all"
           ) -> tuple[list[int], float, float]:
     """history 已包含 <u>问题<a>；返回 (新 token, 整句平均置信, 最小置信)。"""
     out: list[int] = []
     conf, cmin = 0.0, 0.0
     gen = stream_reply(model, vocab, history, max_new, temp, top_k,
-                       top_p, rep_penalty, no_repeat, min_new)
+                       top_p, rep_penalty, no_repeat, min_new,
+                       no_repeat_scope=no_repeat_scope)
     while True:
         try:
             out.append(next(gen))
@@ -217,7 +222,8 @@ REFUSE_TEXT = "我不确定这个问题的答案；换个问法，或补充更�
 def _gen_once(model: BrainNet, vocab: Vocab, history: list[int],
               max_new: int, temp: float, top_k: int, top_p: float,
               rep_penalty: float, no_repeat: int,
-              stream: bool = True, repeat_stop: int = 8
+              stream: bool = True, repeat_stop: int = 8,
+              no_repeat_scope: str = "all"
               ) -> tuple[list[int], float, float, float, float]:
     """生成一轮回答：返回 (tokens, 平均置信, 最小置信, 首字耗时, 总耗时)。
 
@@ -234,7 +240,8 @@ def _gen_once(model: BrainNet, vocab: Vocab, history: list[int],
     t0 = time.perf_counter()
     t_first = 0.0
     gen = stream_reply(model, vocab, history, max_new, temp, top_k,
-                       top_p, rep_penalty, no_repeat)
+                       top_p, rep_penalty, no_repeat,
+                       no_repeat_scope=no_repeat_scope)
     while True:
         try:
             tok = next(gen)
@@ -305,7 +312,8 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
         new, conf, cmin, t_first, dt = _gen_once(
             model, vocab, history, max_new, temp, top_k, top_p,
             rep_penalty, no_repeat, stream=not need_check,
-            repeat_stop=repeat_stop)
+            repeat_stop=repeat_stop,
+            no_repeat_scope="gen" if mem is not None else "all")
         if need_check and cmin < refuse:
             # 阈值用 min 而非平均——min 反映最没把握的那一步，区分度更好
             print(f"它: {REFUSE_TEXT}")
