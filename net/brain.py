@@ -148,7 +148,8 @@ class BrainNet(nn.Module):
 def lm_loss(out: dict, y: torch.Tensor, mask: torch.Tensor,
             x: torch.Tensor | None = None, align: torch.Tensor | None = None,
             gt_gate: torch.Tensor | None = None, w_align: float = 0.5,
-            w_gate: float = 0.2, w_ent: float = 0.02) -> tuple[torch.Tensor, torch.Tensor]:
+            w_gate: float = 0.2, w_ent: float = 0.02,
+            token_w: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """表达损失：生成头 + 复制指针的门控混合。
 
     p(y_t) = g_t·p_copy(y_t) + (1-g_t)·p_vocab(y_t)；
@@ -159,6 +160,10 @@ def lm_loss(out: dict, y: torch.Tensor, mask: torch.Tensor,
       指针，逼"该抄的片段抄准"，其余位置不给指针监督；
     - `gt_gate[t]` = 1 该逐字落地 / 0 该改写，门控用 BCE 学选择性，避免整句常开；
     - 对齐位置的指针熵惩罚，让注意力峰值化，不把质量摊到高频字上。
+
+    事实加权（`token_w` 非空时）：`token_w` 是长度为 V 的每 token 权重，
+    低频 token（专名/数字/事实词）权重高，把梯度从"常见句式"挪到"这条答案的内容"。
+    返回的 CE 仍按 token 平均（不做加权），便于跨配置对比。
     """
     logits = out["logits"]
     ce = F.cross_entropy(logits.reshape(-1, logits.size(-1)),
@@ -188,7 +193,9 @@ def lm_loss(out: dict, y: torch.Tensor, mask: torch.Tensor,
                 bce = F.binary_cross_entropy(g, gt_gate.clamp(0, 1),
                                              reduction="none")
                 extra = extra + w_gate * (bce * gm.float()).sum() / gm.sum()
-    return (ce * mask).sum() / mask.sum().clamp(min=1.0) + extra, ce
+    w = torch.ones_like(mask) if token_w is None else token_w[y.long()]
+    wm = mask * w
+    return (ce * wm).sum() / wm.sum().clamp(min=1.0) + extra, ce
 
 
 def load_state_compat(model: nn.Module, state: dict) -> list[str]:

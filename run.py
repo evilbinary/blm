@@ -68,6 +68,9 @@ def main() -> None:
     pt.add_argument("--prefix-drop", type=float, default=0.0,
                     help="答案前缀打洞率（如 0.15）：让答案局部前缀不可靠，"
                          "强制模型在每个位置回看问题")
+    pt.add_argument("--fact-weight", type=float, default=0.0,
+                    help="事实字加权 α（如 0.5）：按目标 token 频率给权重 "
+                         "w=1+α·clip(log(p_med/p),0,2)，让低频专名/数字主导梯度")
     pt.add_argument("--stream", nargs="?", const="auto", default="auto",
                     metavar="JSONL",
                     help="在线语料（默认开，不读 corpus.npy）：不给路径时用 "
@@ -141,7 +144,8 @@ def main() -> None:
                       save_every=a.save_every, big=a.big, memory=a.memory,
                       reconstruct=a.reconstruct, shape=shape,
                       corpus_ratio=a.corpus_ratio, epochs=a.epochs,
-                      stream=a.stream, prefix_drop=a.prefix_drop)
+                      stream=a.stream, prefix_drop=a.prefix_drop,
+                      fact_weight=a.fact_weight)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,

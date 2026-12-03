@@ -139,6 +139,26 @@ def _build_dialogues(vocab, ctx: int, path: str, max_dialogues: int,
     return meta
 
 
+def _fact_weights(samples, vocab_size: int, alpha: float) -> torch.Tensor:
+    """按训练缓存里目标 token 的频率给每 token 一个事实权重。
+
+    w(t) = 1 + alpha · clip(log(p_med / p_t), 0, 2)
+    —— 常见字（的/是/我）权重 1，低频事实字最高 1+2α。只在对话批上用，
+    语料批保持原样，避免把语言建模目标也一起改掉。
+    """
+    cnt = np.zeros(vocab_size, dtype=np.float64)
+    for s in samples:
+        cnt += np.bincount(np.asarray(s["y"], dtype=np.int64),
+                           minlength=vocab_size).astype(np.float64)
+    obs = cnt[cnt > 0]
+    if not len(obs):
+        return torch.ones(vocab_size)
+    p = (cnt + 1.0) / (cnt.sum() + vocab_size)
+    p_med = float(np.median(obs / (cnt.sum() + vocab_size)))
+    w = 1.0 + alpha * np.clip(np.log(p_med / p), 0.0, 2.0)
+    return torch.tensor(w, dtype=torch.float32)
+
+
 def prep(max_chars: int = 2_000_000, min_freq: int = 2,
          dialogues_only: bool = False, corpus_only: bool = False,
          memory: bool = False, reconstruct: bool = False,
@@ -323,7 +343,8 @@ def _intent_batch(rows: list[dict], ctx: int, bs: int):
 
 def _step_loss(model: BrainNet, x, y, lm, role,
                intents=None, w_role=0.3, w_conf=0.1, w_intent=0.3,
-               w_mem=0.1, align=None, gt_gate=None) -> tuple:
+               w_mem=0.1, align=None, gt_gate=None,
+               token_w=None) -> tuple:
     dev = next(model.parameters()).device
     x, y, lm, role = x.to(dev), y.to(dev), lm.to(dev), role.to(dev)
     if align is not None:
@@ -331,7 +352,8 @@ def _step_loss(model: BrainNet, x, y, lm, role,
     if gt_gate is not None:
         gt_gate = gt_gate.to(dev)
     out = model(x)
-    l_lm, _ = lm_loss(out, y, lm, x, align=align, gt_gate=gt_gate)
+    l_lm, _ = lm_loss(out, y, lm, x, align=align, gt_gate=gt_gate,
+                      token_w=token_w)
     l_role, role_stats = role_loss(out, role)
     l_conf, conf_stats = conf_loss(out, y, lm, x)
     # 记忆辅助目标：让"记忆读出"本身可解码为下一个字，逼语义记忆真正承载信息
@@ -376,7 +398,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
           memory: bool = False, reconstruct: bool = False,
           shape: dict | None = None, corpus_ratio: float = 0.5,
           epochs: float = 0.0, stream: str | None = None,
-          prefix_drop: float = 0.0) -> None:
+          prefix_drop: float = 0.0, fact_weight: float = 0.0) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
@@ -407,6 +429,12 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     if len(plain):
         _check_samples(p["dialogues"], vocab)
     intents, labels = C.load_intents(vocab)
+    tw = None
+    if fact_weight > 0 and need_dlg:
+        tw = _fact_weights(samples, len(vocab), fact_weight)
+        print(f"[fact] 事实字加权 α={fact_weight:g} "
+              f"权重均值={float(tw.mean()):.2f} 最大={float(tw.max()):.2f}",
+              flush=True)
 
     cfg = _cfg(vocab, small, len(labels), big, shape)
     if memory and cfg.ctx < 192:
@@ -455,6 +483,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     print(f"[train] stage={stage} steps={steps} bs={bs} lr={lr} "
           f"d={cfg.d} L={cfg.n_layer} ctx={cfg.ctx} params={n_params/1e6:.2f}M "
           f"位置={'rope' if cfg.rope else 'abs'} "
+          f"事实加权={fact_weight:g} "
           f"device={device.type}")
 
     model.train()
@@ -498,9 +527,9 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
                 xd, yd, md, rd, ad, gd = _dlg(
                     samples, sampler, max(1, half - n_plain), align=True)
                 td, sd = _step_loss(model, xd, yd, md, rd,
-                                    align=ad, gt_gate=gd)
+                                    align=ad, gt_gate=gd, token_w=tw)
                 xp, yp, mp, rp = _dlg(plain, sampler_plain, n_plain)
-                tp, sp = _step_loss(model, xp, yp, mp, rp)
+                tp, sp = _step_loss(model, xp, yp, mp, rp, token_w=tw)
                 td = td + tp
                 sd["lm_plain"] = sp["lm"]
             else:
@@ -508,14 +537,14 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
                     n_plain = max(1, half // 2)
                     xd, yd, md, rd = _dlg(
                         samples, sampler, max(1, half - n_plain))
-                    td, sd = _step_loss(model, xd, yd, md, rd)
+                    td, sd = _step_loss(model, xd, yd, md, rd, token_w=tw)
                     xp, yp, mp, rp = _dlg(plain, sampler_plain, n_plain)
-                    tp, sp = _step_loss(model, xp, yp, mp, rp)
+                    tp, sp = _step_loss(model, xp, yp, mp, rp, token_w=tw)
                     td = td + tp
                     sd["lm_plain"] = sp["lm"]
                 else:
                     xd, yd, md, rd = _dlg(samples, sampler, half)
-                    td, sd = _step_loss(model, xd, yd, md, rd)
+                    td, sd = _step_loss(model, xd, yd, md, rd, token_w=tw)
             xc, yc, mc, rc = _corp(bs - half)
             tc, sc = _step_loss(model, xc, yc, mc, rc)
             total = td + tc

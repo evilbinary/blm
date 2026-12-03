@@ -721,6 +721,15 @@ def build_dialogues(vocab: Vocab, ctx: int,
     `extra` 是额外多轮源的规格列表（`NAME[:N][:k=v]`，见 `DIALOGUE_SOURCES`），
     与主对话源拼接后一起打包。
 
+    打包不变量（2026-12-03 对 `artifacts_mix` 全部 59,475 条逐条审计通过）：
+      - `x = ids[:-1]`、`y = ids[1:]`，故恒有 `y[t] == x[t+1]`，末位一定 `<eos>`；
+      - `lm=1` 的 target 只可能是 `<a>` / 助手正文 / `<eos>`，不会出现 pad/bos/u；
+      - `role` 与 target 一一对应：2↔`<eos>`、1↔其余助手 token、0↔用户侧，
+        不留 -100/-1；
+      - 每个 `<u>…<a>` 边界都监督「预测 `<a>`」；
+      - 尾部截断只落在 `<bos>`/`<u>`，因此 3.3%（1,948/59,475）的超长对话样本
+        以 `<u>` 开头（推理固定以 `<bos><u>` 开头；RoPE 位置相对，两者兼容）。
+
     `shard_dir` 给定时**流式落盘**：每 `shard_size` 条存一个 .pt 分片，
     返回 meta dict（含 n / sizes / max_len），内存只跟分片大小成正比。
     全量 sft_t2t（400 万段级）必须走这条，否则样本列表会撑到几十 GB。

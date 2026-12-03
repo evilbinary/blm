@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import random
+from collections import Counter
 from difflib import SequenceMatcher
 
 import torch
@@ -158,6 +159,32 @@ def _strip_boiler(s: str) -> str:
     return s
 
 
+# 事实字：答案里真正承载信息的字（专名、数字、名词），虚词/标点先剔掉再比。
+# 不用外部 NER：固定的高频虚词表足够，且口径可复现。
+_FUNC = set("的了是在我你他她它们这那就都也很与和及或而把被对从到等有个上下来去说做"
+            "吗呢啊吧呀哦嗯什么怎样为因所如果但还又再些能会要可以没不之其于以为"
+            "一二者过并却则因此所以然后而且或者以及对于关于通过进行以及")
+
+
+def _fact_chars(s: str) -> list[str]:
+    """从答案里抽出"事实字"：去掉标点、空白与高频虚词。"""
+    return [c for c in _norm(s) if c not in _FUNC]
+
+
+def _fact_recall(gold: str, out: str) -> float:
+    """事实召回：gold 的事实字有多少比例出现在输出里（按多重集）。"""
+    g = _fact_chars(gold)
+    if not g:
+        return 0.0
+    pool = Counter(_fact_chars(out))
+    hit = 0
+    for c in g:
+        if pool[c] > 0:
+            pool[c] -= 1
+            hit += 1
+    return hit / len(g)
+
+
 def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
               temp: float = 0.6, ckpt: str | None = None,
               memory: bool = False, seed: int = 0, top_k: int = 40,
@@ -209,12 +236,15 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
         rows.append({"q": q, "gold": gold, "out": out, "conf": conf,
                      "cmin": cmin,
                      "dice": _dice(g, o), "cover": _cover(g, o),
+                     "fact": _fact_recall(gold, out),
                      "empty": not out, "zh": _zh_ratio(out),
                      "repeat": _is_repeat(out), "length": len(out)})
 
     k = len(rows)
     print(f"[eval] 相关(dice≥0.15) {sum(r['dice'] >= 0.15 for r in rows) / k:.1%}"
           f"  内容命中(覆盖≥0.5) {sum(r['cover'] >= 0.5 for r in rows) / k:.1%}"
+          f"  事实命中(召回≥0.8) {sum(r['fact'] >= 0.8 for r in rows) / k:.1%}"
+          f"  事实召回 {sum(r['fact'] for r in rows) / k:.2f}"
           f"  空回复 {sum(r['empty'] for r in rows) / k:.1%}"
           f"  复读 {sum(r['repeat'] for r in rows) / k:.1%}"
           f"  中文占比 {sum(r['zh'] for r in rows) / k:.1%}"
@@ -225,4 +255,4 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
         print(f"它: {r['out'][:80]}")
         print(f"答: {r['gold'][:80]}")
         print(f"    (dice={r['dice']:.2f} 覆盖={r['cover']:.2f} "
-              f"置信={r['conf']:.2f}(min {r['cmin']:.2f}))")
+              f"事实={r['fact']:.2f} 置信={r['conf']:.2f}(min {r['cmin']:.2f}))")

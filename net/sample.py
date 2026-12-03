@@ -18,8 +18,14 @@ ART = (os.environ.get("BLM_ARTIFACTS") or os.environ.get("E7_ARTIFACTS")
 
 
 def load_memory_pairs() -> list[tuple[str, str]]:
-    """外部记忆库的 (question, answer)：与训练数据同源（my.jsonl 采样结果）。"""
-    return C.load_qa_pairs()
+    """外部记忆库的 (question, answer)：默认全量，`BLM_MEM_MAX` 可限量。
+
+    限额（如 5 万）会把 82% 的事实随机丢出索引，出现"数据里有、检索无命中"
+    （问「济南是哪个省的？」返回空，因为 `济南` 这个 bigram 根本不在库里）。
+    全量 25.5 万条约 1.1GB 内存、建索引 4–5s，只在 `--memory` 时构建。
+    """
+    n = int(os.environ.get("BLM_MEM_MAX") or 0)
+    return C.load_qa_pairs(max_dialogues=n)
 
 
 def build_retrieval(pairs: list[tuple[str, str]] | None = None,
@@ -66,7 +72,8 @@ def stream_reply(model: BrainNet, vocab: Vocab, history: list[int],
                  max_new: int = 80, temp: float = 0.8, top_k: int = 40,
                  top_p: float = 0.9, rep_penalty: float = 1.3,
                  no_repeat: int = 3, min_new: int = 2,
-                 monotonic: bool = True, stop_when_done: bool = False):
+                 monotonic: bool = True, stop_when_done: bool = False,
+                 no_repeat_scope: str = "all"):
     """逐 token 生成：yield 新 token，结束时 return 整句平均置信。
 
     置信取整句已生成 token 的平均（不再是最后位置那一次读数）：
