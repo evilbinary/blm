@@ -5,8 +5,8 @@
 
 ## 1. 一句话结论
 
-**只有 `my.jsonl` 能直接当对话主力，`lccc_base_train` 是唯一真实多轮来源，
-`sft_t2t_mini` 与 `agent_rl*` 不可用于对话训练。**
+**只有 `my.jsonl` 能直接当对话主力；真实多轮来源有 `lccc_base_train`、
+`Slim-LCCC-zh`、`NaturalConv` 三份；`sft_t2t_mini` 与 `agent_rl*` 不可用于对话训练。**
 
 ## 1.1 出处登记
 
@@ -14,6 +14,8 @@
 |---|---|---|
 | `my.jsonl` | ModelScope：<br>https://www.modelscope.cn/datasets/qiaojiedongfeng/qiaojiedongfeng | 本地 58.9 MB / 274,148 条；远端同名数据由 `BLM_MYQA` 指向 `minilm/data/sft/moss_sft.jsonl` |
 | `lccc/lccc_base_{train,valid,test}.jsonl.gz` | LCCC base（CDial-GPT）<br>https://github.com/thu-coai/CDial-GPT | MIT；train 370 MB / valid 1.1 MB / test 0.5 MB |
+| `slim_lccc/LCCC_sharegpt_10K.jsonl` | Slim-LCCC-zh（ModelScope，LCCC base 的 ShareGPT 版）<br>https://www.modelscope.cn/datasets/AI-ModelScope/Slim-LCCC-zh | Apache-2.0；2.7 MB / 10,000 段 |
+| `naturalconv/dialog_release.json` | NaturalConv（腾讯 AI Lab；HuggingFace 转存）<br>https://huggingface.co/datasets/xywang1/NaturalConv | 腾讯 AI Lab NaturalConv 条款（本地 `naturalconv/LICENSE`）；51.7 MB / 19,919 段；HF 直连超时，需 `HF_ENDPOINT=https://hf-mirror.com` 再 `snapshot_download` |
 | `sft_t2t_mini.jsonl` | minimind 数据集（ModelScope）<br>https://www.modelscope.cn/datasets/gongjy/minimind_dataset | 完整版 `sft_t2t.jsonl` 14.10 GB，本地是 mini 子集 1.74 GB；HuggingFace 镜像 https://huggingface.co/datasets/jingyaogong/minimind_dataset |
 | `pretrain_t2t_mini.jsonl` | 同上（minimind） | 完整版 `pretrain_t2t.jsonl` 8.28 GB，本地 mini 子集 1.24 GB |
 | `yuki_ruozhiba_1.5k.jsonl` | ModelScope：<br>https://www.modelscope.cn/datasets/DanKe123abc/yuki_ruozhiba_1.5k | 1,500 轮人设闲聊；内容与已删除的 `blm/data/chat_data.jsonl` **MD5 完全相同**（`DD0DA5DB…`） |
@@ -40,6 +42,8 @@
 |---|---|---|---|---|---|---|---|
 | **my.jsonl** | 274,148 | 1.0 | 0.02% | 9.8% | 4.1% | 86.5% | 45 字 |
 | **lccc_base_train** | 690 万段级 | 3.8 | 0.00% | 4.8% | 0.0% | 56%* | — |
+| **slim_lccc_10k** | 10,000 | 3.8 | 0% | 3.2% | 0.1% | 90.1% | 11 字 |
+| **naturalconv** | 19,919 | 20.1 | 0% | 15.9% | — | 87.2% | 20 字 |
 | yuki_ruozhiba_1.5k | 1,500 | 2.0 | 0% | 0.0% | 1.1% | 78.7% | 140 字 |
 | agent_rl.jsonl | 8 万级 | 5.0 | 2.08% | 28.6% | 13.5% | 73.2% | 119 字 |
 | agent_rl_math.jsonl | — | 3.0 | 0% | 2.9% | 0% | 17.4% | — |
@@ -118,13 +122,51 @@
 - 合计约 166 万字 ≈ 现有语料的 9%，掺入不足以改变分布；
 - 正确用法：作为「自然语料 vs 指令语料」的对照组，而不是直接混进去。
 
+### 3.8 slim_lccc/LCCC_sharegpt_10K.jsonl（真实多轮，短）
+
+- 来源：ModelScope `AI-ModelScope/Slim-LCCC-zh`（Apache-2.0），LCCC base 的
+  ShareGPT 转换版，`{"conversations":[{"from":"human"/"gpt","value":…}]}`；
+- 规模：10,000 段、平均 3.8 轮、空消息 0%、中文 90.1%、答案中位 11 字；
+- 质量：问句重复 3.2%、套话 0.1%，比 `my.jsonl` 干净，但**答案太短（11 字）**，
+  只能教「接话」，不教「答得具体」；
+- 过滤后保留 **8,224 段（82.2%）**：human/gpt 严格交替、末尾半轮丢弃、
+  助手句 4–120 字、非复读、无广告、文本精确去重、只留尾部 8 句；
+- 用法：`prep --with-slim-lccc`（默认 10000），建议占比 5%。
+
+### 3.9 naturalconv/dialog_release.json（真实多轮，长）
+
+- 来源：腾讯 AI Lab NaturalConv（本地 `naturalconv/LICENSE`），HuggingFace 转存
+  `xywang1/NaturalConv`；单个 JSON **数组** 19,919 段，元素
+  `{"dialog_id","document_id","content":[句, …]}`；
+- **`content` 没有角色标签**，只能按发言顺序假设「偶数句=说话人 A」；训练时
+  A 记为 user、B 记为 assistant。这是本数据最大的语义风险：两人是平等闲聊，
+  不是问答，`I(A;Q)` 天然偏小；
+- 规模：19,919 段 / 400,562 句 / 平均 20.1 句、空消息 0%、中文 87.2%、
+  答案中位 20 字；问句重复 15.9%（话题句被反复追问）；
+- 过滤后保留 **11,326 段（56.9%）**：只留尾部 8 句（4 个来回，正好落在 ctx=192
+  内，否则 20 句会被 `tail_at_turn` 随机截掉一半）、助手句 4–120 字、无广告、
+  文本精确去重。注意：如果按「全部 20 句都合格」卡（LCCC 的 5–50 口径），
+  只剩 16.9%，会把这份数据废掉；
+- 用法：`prep --with-naturalconv`（默认 20000，过滤后约 1.13 万），建议占比 10%。
+
+两份新数据都只走 `corpus.load_slim_lccc` / `load_naturalconv` → `load_extra_dialogues`
+→ `build_dialogues` 的 `itertools.chain`，打包格式与 `my.jsonl` 完全相同
+（`<bos><u>…<a>…<eos>`），不引入任何新结构。
+
 ## 4. 推荐配比
 
 ```
-对话：my.jsonl 去重 24.7 万（70%） + lccc_base_train 过滤后（20%） + yuki_ruozhiba_1.5k（10%，原 chat_data）
+对话：my.jsonl 去重约 24.7 万（65%）
+    + lccc_base_train 过滤后（15%）
+    + NaturalConv 过滤后 1.13 万（10%，真多轮，平均 4 个来回）
+    + Slim-LCCC-zh 过滤后 8.2 千（5%）
+    + yuki_ruozhiba_1.5k（5%，原 chat_data）
 语料：pretrain_t2t_mini 为主 + mz 清洗后 10%（自然语料对照）
 不用：sft_t2t_mini、agent_rl*、tinyshakespeare
 ```
+
+三份多轮源加起来占 30%，卡在 §3.2 的「闲聊占比 ≤ 30%」线上——再多就会把模型
+带成陪聊角色、冲掉问答对齐。
 
 判据（沿用 `ARCHITECTURE.md` §30 的位置分桶 ΔCE）：
 

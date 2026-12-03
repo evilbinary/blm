@@ -82,7 +82,8 @@ L = CE_lm(assistant 位)
 ```
 
 - `<pad> <unk> <bos> <eos> <u> <a>` 为特殊 token；
-- 对话数据的 `CE_lm` 只算 `<a>` 之后到 `<eos>`；语料数据全算。
+- 对话数据的 `CE_lm` 从**最后一个用户 token** 起算（含「预测 `<a>`」与整段助手回复），
+  直到「预测 `<eos>`」；用户轮本身不计损失。语料数据全算。
 
 ## 6. 数据
 
@@ -1335,6 +1336,8 @@ correct = (correct_gen | correct_copy).float()
 | ----------------- | ------ | ---------------------------------- |
 | `--multi-turn`    | `chat` | 保留历史做多轮；默认单轮（每轮 `history=[BOS]`）   |
 | `--with-lccc [N]` | `prep` | 并入 LCCC 对话（默认 20000）               |
+| `--with-slim-lccc [N]` | `prep` | 并入 Slim-LCCC-zh（默认 10000，过滤后 8224 段，见 §34） |
+| `--with-naturalconv [N]` | `prep` | 并入 NaturalConv（默认 20000，过滤后 11326 段，见 §34） |
 | `--lccc-min-utt`  | `prep` | 最少发言段数；**2 段=一问一答（仍是单轮）**，≥3 才是真多轮 |
 
 现状：`my.jsonl` 27.4 万条里 99.99% 是单轮，且 `corpus.py` 不读 `history` 字段；
@@ -1705,3 +1708,61 @@ bs8 / lr2e-5 / corpus-ratio0.25，只差 `--prefix-drop 0.15`。
 
 若 p=0.5 仍不动 13+ 位，则应判定：问题在数据层面对答案中后段的互信息本来就很小，
 纯生成无法靠训练技巧补上，只能靠「答案在上下文里」的检索/复制路径（§31 之后仍待修）。
+
+## 34. 数据源扩展：Slim-LCCC-zh + NaturalConv
+
+### 34.1 动机
+
+§30 的结论是「通顺但跑题」的根因在数据层：`my.jsonl` 是单轮问答、同问多答 9.8%、
+套话 4.1%，问题对答案的影响只集中在前 2–3 个 token（13+ 位 ΔCE 仅 0.54）。
+要补的是**真实多轮 + 话题持续**，而不是再调损失或加结构。
+
+### 34.2 改动
+
+| 文件 | 改动 |
+|---|---|
+| `corpus.py` | 新增 `load_slim_lccc` / `load_naturalconv` / `load_extra_dialogues`；`build_dialogues` 新增 `slim_lccc_max` / `naturalconv_max`，与 `lccc_max` 一起走 `itertools.chain` |
+| `net/train.py` | `prep` 与 `_build_dialogues` 透传这两个上限；建词表时并入同一份 extra |
+| `run.py` | `prep --with-slim-lccc [N]`（默认 10000）、`--with-naturalconv [N]`（默认 20000） |
+
+打包格式与 `my.jsonl` **完全一致**（`<bos><u>…<a>…<eos>`），不新增特殊 token、
+不改损失、不改模型；两份数据只是多了两个 `itertools.chain` 的来源。
+
+### 34.3 过滤口径与实测产出
+
+新数据是自然对话，回复中位 11–20 字，沿用 LCCC 的 5–50 字口径会把一半对话整段毙掉
+（NaturalConv 只剩 16.9%），所以改用 **4–120 字 + 只留尾部 8 句**：
+
+| 数据 | 原始 | 保留 | 比例 | 过滤条件 |
+|---|---|---|---|---|
+| Slim-LCCC-zh | 10,000 | 8,224 | 82.2% | human/gpt 严格交替、丢末尾半轮、助手句 4–120 字、非复读、无广告、文本去重、尾部 8 句 |
+| NaturalConv | 19,919 | 11,326 | 56.9% | 同上（无角色标签，按发言奇偶切 A=user / B=assistant）、至少 4 句 |
+
+「尾部 8 句」的理由：NaturalConv 平均 20.1 句，ctx=192 只能放下约 4 个来回，
+不先截再过滤的话，合格判定会挂在用户根本看不到的前半段上。
+
+### 34.4 风险
+
+- **NaturalConv 没有角色标签**，user/assistant 是发言顺序假设出来的；两人是平等闲聊，
+  不是问答，可能进一步稀释问答对齐、把模型带成陪聊（§13 里 LCCC 占 93% 时人设被冲掉）；
+- Slim-LCCC 答案中位 11 字，可能把回答长度整体拉短；
+- 所以三份多轮源合计**不超过 30%**（见 `docs/data_sources.md` §4 配比）。
+
+### 34.5 预注册判据
+
+跑之前写死，未达成即回退配比，并把负结果按 §33 的先例记录在本节：
+
+| 指标 | 现状 | 目标 |
+|---|---|---|
+| 第 2 位 ΔCE | 8.16 | ≥ 6（不许掉） |
+| 13+ 位 ΔCE | 0.54 | ≥ 1.0 |
+| 贪婪开头对题率 | 24/24 | 保持 |
+| 多轮 dice（1/3 轮） | 0.111 / 0.123 | ≥ 0.12 / 0.13 |
+| 冷启动寒暄（你好 / hi） | 分布外 | 能回寒暄且置信 ≥ 0.3 |
+
+重建缓存的命令（`--ctx` 必须与训练一致）：
+
+```bash
+python -m blm.run prep --dialogues-only --ctx 192 --with-lccc 20000 \
+    --with-slim-lccc --with-naturalconv --max-dialogues 50000
+```

@@ -37,6 +37,21 @@ LCCC_MIN_UTT = 2
 LCCC_MAX_UTT = 8
 LCCC_MIN_REPLY = 5
 LCCC_MAX_REPLY = 50
+# Slim-LCCC-zh：LCCC base 的 ShareGPT 版（10K 条，Apache-2.0）。
+SLIM_LCCC_SRC = _env("SLIM_LCCC", os.path.join(HERE, "data", "slim_lccc",
+                                              "LCCC_sharegpt_10K.jsonl"))
+SLIM_LCCC_MAX = 10_000
+# NaturalConv：腾讯 AI Lab，19,919 段 / 平均 20.1 句，单个 JSON 数组，无角色标签
+# （偶数句=说话人 A，记为 user）。
+NATURALCONV_SRC = _env("NATURALCONV", os.path.join(HERE, "data", "naturalconv",
+                                                   "dialog_release.json"))
+NATURALCONV_MAX = 20_000
+# 新数据集的逐句口径：4–120 字。这两份是自然对话，回复中位 11–20 字，
+# 沿用 LCCC 的 5–50 会把一半对话整段毙掉（NaturalConv 只剩 16.9%）。
+NEW_MIN_REPLY = 4
+NEW_MAX_REPLY = 120
+# 只保留尾部 4 个来回：ctx=192 大约就放得下，再长的部分本来也会被 tail_at_turn 截掉。
+NEW_MAX_TURNS = 8
 LCCC_AD = ("公众号", "加我", "私聊", "扫码", "代购", "薇信", "威信", "http",
            "www", "兼职", "刷单", "贷款", "加微")
 # A 方案：真实问答对话（question/answer），长回复、有信息量，替代 LCCC。
@@ -358,6 +373,122 @@ def load_lccc(max_dialogues: int = LCCC_MAX,
     return out
 
 
+def _new_kept(turns: list[tuple[str, str]]) -> bool:
+    """新多轮源的逐句过滤：助手句 4–120 字、非复读、无广告。"""
+    for role, text in turns:
+        if role != "assistant":
+            continue
+        if not (NEW_MIN_REPLY <= len(text) <= NEW_MAX_REPLY):
+            return False
+        if _is_repeat_reply(text):
+            return False
+    return not any(k in text for _, text in turns for k in LCCC_AD)
+
+
+def _new_turns(turns: list[tuple[str, str]],
+               max_turns: int) -> list[tuple[str, str]]:
+    """丢掉末尾只有用户发言的半轮，再只保留尾部 `max_turns` 句。"""
+    if len(turns) % 2:
+        turns = turns[:-1]
+    return turns[-max_turns:] if max_turns else turns
+
+
+def load_slim_lccc(path: str | None = None,
+                   max_dialogues: int = SLIM_LCCC_MAX,
+                   max_turns: int = NEW_MAX_TURNS
+                   ) -> list[list[tuple[str, str]]]:
+    """Slim-LCCC-zh：LCCC base 的 ShareGPT 版，一行一段
+    `{"conversations":[{"from":"human"/"gpt","value":...}]}`。
+
+    要求 human/gpt 严格交替（有空洞就整段丢，避免打包出 `<u>` 连发），
+    再过 `_new_kept` 的逐句过滤，按文本精确去重。
+    """
+    path = path or SLIM_LCCC_SRC
+    out: list[list[tuple[str, str]]] = []
+    seen: set[tuple[str, ...]] = set()
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                turns = _turns_of(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+            if any(role != ("user" if i % 2 == 0 else "assistant")
+                   for i, (role, _) in enumerate(turns)):
+                continue
+            turns = _new_turns(turns, max_turns)
+            if len(turns) < 2 or not _new_kept(turns):
+                continue
+            key = tuple(t for _, t in turns)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(turns)
+            if max_dialogues and len(out) >= max_dialogues:
+                break
+    return out
+
+
+def load_naturalconv(path: str | None = None,
+                     max_dialogues: int = NATURALCONV_MAX,
+                     max_turns: int = NEW_MAX_TURNS
+                     ) -> list[list[tuple[str, str]]]:
+    """NaturalConv（腾讯 AI Lab）：单个 JSON 数组，元素
+    `{"dialog_id","document_id","content":[句, ...]}`。
+
+    `content` 没有角色标签，按发言顺序偶数句=说话人 A（记为 user）、
+    奇数句=说话人 B（记为 assistant）。整份 51.7MB 一次读入（约 200MB 内存）。
+    """
+    path = path or NATURALCONV_SRC
+    out: list[list[tuple[str, str]]] = []
+    seen: set[tuple[str, ...]] = set()
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    for obj in data if isinstance(data, list) else []:
+        utts = [str(t).strip() for t in (obj.get("content") or [])]
+        if any(not t for t in utts):   # 有空句就没法保证角色交替，整段丢
+            continue
+        turns = _new_turns([("user" if i % 2 == 0 else "assistant", t)
+                            for i, t in enumerate(utts)], max_turns)
+        if len(turns) < 4 or not _new_kept(turns):
+            continue
+        key = tuple(t for _, t in turns)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(turns)
+        if max_dialogues and len(out) >= max_dialogues:
+            break
+    return out
+
+
+def load_extra_dialogues(lccc_max: int = 0, lccc_min_utt: int = LCCC_MIN_UTT,
+                         slim_lccc_max: int = 0,
+                         naturalconv_max: int = 0
+                         ) -> list[list[tuple[str, str]]]:
+    """把各「额外多轮源」并成一个列表，0 = 不并入。"""
+    out: list[list[tuple[str, str]]] = []
+    if lccc_max:
+        extra = load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
+        print(f"[dialogues] 并入 LCCC 多轮 {len(extra)} 段", flush=True)
+        out.extend(extra)
+    if slim_lccc_max:
+        extra = load_slim_lccc(max_dialogues=slim_lccc_max)
+        print(f"[dialogues] 并入 Slim-LCCC {len(extra)} 段", flush=True)
+        out.extend(extra)
+    if naturalconv_max:
+        extra = load_naturalconv(max_dialogues=naturalconv_max)
+        print(f"[dialogues] 并入 NaturalConv {len(extra)} 段", flush=True)
+        out.extend(extra)
+    return out
+
+
 def load_myqa(max_dialogues: int = MYQA_MAX, min_reply: int = 5,
               max_reply: int = 300, min_q: int = 2,
               seed: int = 0,
@@ -562,6 +693,7 @@ def build_dialogues(vocab: Vocab, ctx: int,
                     path: str | None = None,
                     max_dialogues: int = MYQA_MAX,
                     lccc_max: int = 0, lccc_min_utt: int = 2,
+                    slim_lccc_max: int = 0, naturalconv_max: int = 0,
                     shard_dir: str | None = None,
                     shard_size: int = 50000):
     """每段对话 -> x / y / lm_mask / role，已按 ctx 截断。
@@ -569,7 +701,8 @@ def build_dialogues(vocab: Vocab, ctx: int,
     role: 0=用户, 1=助手, 2=收尾(EOS), -100=不计（<bos>）。
     lm_mask: 1=要预测的部分（助手内容 + 收尾），与 role 解耦——
              收尾既要计入 LM（学会停句），又是独立角色类别。
-    lccc_max>0 时额外并入 LCCC 多轮对话（2–8 轮），让模型见过多轮上下文。
+    `*_max>0` 时并入对应的额外多轮源（LCCC / Slim-LCCC / NaturalConv），
+    见 `load_extra_dialogues`。
 
     `shard_dir` 给定时**流式落盘**：每 `shard_size` 条存一个 .pt 分片，
     返回 meta dict（含 n / sizes / max_len），内存只跟分片大小成正比。
@@ -636,9 +769,9 @@ def build_dialogues(vocab: Vocab, ctx: int,
                 _save_shard()
 
     it = iter_conversations(path, max_dialogues=max_dialogues)
-    if lccc_max:
-        extra = load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
-        print(f"[dialogues] 并入 LCCC 多轮 {len(extra)} 段", flush=True)
+    extra = load_extra_dialogues(lccc_max, lccc_min_utt,
+                                 slim_lccc_max, naturalconv_max)
+    if extra:
         it = itertools.chain(extra, it)
     buf: list = []
     for turns in it:

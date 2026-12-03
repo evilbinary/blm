@@ -51,7 +51,8 @@ prep ──▶ corpus.npy + dialogues*.pt
                     └─ --reconstruct  重构样本（教部分逐字复制）
 ```
 
-对话数据打包格式（`<u>` 用户轮、`<a>` 助手轮，loss 只算 `<a>` 之后到 `<eos>`）：
+对话数据打包格式（`<u>` 用户轮、`<a>` 助手轮；loss 从**最后一个用户 token** 起算——
+即包含「预测 `<a>`」和整段助手回复，直到「预测 `<eos>`」，用户轮本身不计损失）：
 
 ```
 <bos> <u> 用户1 <a> 助手1 <eos> <u> 用户2 <a> 助手2 <eos>
@@ -100,6 +101,15 @@ Python ≥ 3.10，CPU 可跑（慢），GPU 自动使用。
 也支持 SFT 的 `{"conversations": [{"role": ..., "content": ...}]}`（或 `from`/`value`）
 格式，直接把这类文件指给 `BLM_MYQA` / `BLM_CORPUS` 即可，语料取全部轮次、问答取
 相邻的 user→assistant 轮：
+
+多轮对话另有两个可选源（不入库，出处/许可见 `docs/data_sources.md` §3.8 §3.9）：
+
+| 文件 | 说明 |
+|---|---|
+| `data/slim_lccc/LCCC_sharegpt_10K.jsonl` | Slim-LCCC-zh（Apache-2.0），1 万段 / 3.8 轮；`prep --with-slim-lccc` |
+| `data/naturalconv/dialog_release.json` | NaturalConv（腾讯 AI Lab），1.99 万段 / 20 句，无角色标签；`prep --with-naturalconv` |
+
+路径可用 `BLM_SLIM_LCCC` / `BLM_NATURALCONV` 覆盖。
 
 换机器不用改代码，直接给环境变量：
 

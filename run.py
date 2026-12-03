@@ -37,6 +37,12 @@ def main() -> None:
                     help="并入 LCCC 多轮对话（默认 20000 段；0=不并入）")
     pp.add_argument("--lccc-min-utt", type=int, default=2,
                     help="LCCC 最少发言段数；>=3 才是真多轮（2 段=一问一答）")
+    pp.add_argument("--with-slim-lccc", type=int, nargs="?", const=10000,
+                    default=0,
+                    help="并入 Slim-LCCC-zh（默认 10000 段；0=不并入）")
+    pp.add_argument("--with-naturalconv", type=int, nargs="?", const=20000,
+                    default=0,
+                    help="并入 NaturalConv（默认 20000 段，过滤后约 1.1 万；0=不并入）")
 
     pt = sub.add_parser("train", help="训练")
     pt.add_argument("--stage", choices=["lm", "joint"], default="lm")
@@ -125,7 +131,9 @@ def main() -> None:
         trainer.prep(a.max_chars, a.min_freq, a.dialogues_only, a.corpus_only,
                      a.memory, a.reconstruct, a.bpe, a.ctx, a.max_dialogues,
                      a.bpe_chars, a.with_lccc, a.lccc_min_utt,
-                     skip_corpus=a.no_corpus)
+                     skip_corpus=a.no_corpus,
+                     slim_lccc_max=a.with_slim_lccc,
+                     naturalconv_max=a.with_naturalconv)
     elif a.cmd == "train":
         shape = {k: v for k, v in (("d", a.d), ("n_layer", a.n_layer),
                                    ("n_head", a.n_head), ("ctx", a.ctx),
