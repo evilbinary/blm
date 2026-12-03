@@ -71,6 +71,13 @@ def main() -> None:
     pt.add_argument("--fact-weight", type=float, default=0.0,
                     help="事实字加权 α（如 0.5）：按目标 token 频率给权重 "
                          "w=1+α·clip(log(p_med/p),0,2)，让低频专名/数字主导梯度")
+    pt.add_argument("--rank-weight", type=float, default=0.0,
+                    help="答案级排序损失 λ（如 0.5）：同题正/负答案的整句似然差 "
+                         "应拉开；负例来自同模板不同实体的真实答案")
+    pt.add_argument("--rank-pairs", type=int, default=40000,
+                    help="--rank-weight>0 时挖多少组真实负例")
+    pt.add_argument("--intent-weight", type=float, default=0.3,
+                    help="意图头权重（0=关；无 data/intent.jsonl 时用规则标注）")
     pt.add_argument("--stream", nargs="?", const="auto", default="auto",
                     metavar="JSONL",
                     help="在线语料（默认开，不读 corpus.npy）：不给路径时用 "
@@ -145,7 +152,8 @@ def main() -> None:
                       reconstruct=a.reconstruct, shape=shape,
                       corpus_ratio=a.corpus_ratio, epochs=a.epochs,
                       stream=a.stream, prefix_drop=a.prefix_drop,
-                      fact_weight=a.fact_weight)
+                      fact_weight=a.fact_weight, rank_weight=a.rank_weight,
+                      rank_pairs=a.rank_pairs, intent_weight=a.intent_weight)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,

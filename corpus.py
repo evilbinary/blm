@@ -9,6 +9,7 @@ import itertools
 import json
 import os
 import random
+import re
 
 import numpy as np
 import torch
@@ -900,6 +901,94 @@ def _dice(a: set[str], b: set[str]) -> float:
     return 2.0 * len(a & b) / (len(a) + len(b))
 
 
+# ---- 答案级排序样本（§38）：A- 取「同模板、不同实体」的另一条真实答案 ----
+_RANK_ENT = re.compile(r"^[^\s，。]{2,8}(?=是|位于|有|的)")
+
+
+def q_template(q: str) -> str:
+    """问句模板键：去掉句首实体保留句式（`济南是哪个省的` → `是哪个省的`）。"""
+    return _RANK_ENT.sub("", q.strip())[:12]
+
+
+def mine_rank_pairs(pairs: list[tuple[str, str]], max_pairs: int = 40000,
+                    seed: int = 0, min_a: int = 4, max_a: int = 60,
+                    min_ratio: float = 0.6, max_ratio: float = 1.6,
+                    max_a_sim: float = 0.5, group_max: int = 40,
+                    scan: int = 0) -> list[dict]:
+    """从真实问答里挖 (Q, A+, A-) 三元组，**不合成任何文本**。
+
+    A- 是"另一条问题的真实答案"，模型只在排序目标里见到它，不会被要求生成它。
+    三条过滤（与 §38 探针同口径）：
+    - 问句首 2 字不同 ⇒ 实体不同，答错才是真的错；
+    - 答案长度比 0.6–1.6 ⇒ 不让长度成为判别捷径（s 已按 token 平均）；
+    - 答案 bigram 相似 < 0.5 ⇒ 排除"同一事实换个说法"，那种负例本身不算错。
+    """
+    rng = random.Random(seed)
+    pool = [(q.strip(), a.strip()) for q, a in pairs
+            if min_a <= len(a.strip()) <= max_a and len(q.strip()) >= 5]
+    rng.shuffle(pool)
+    groups: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
+    for q, a in (pool[:scan] if scan else pool):
+        g = groups[q_template(q)]
+        if len(g) < group_max:
+            g.append((q, a))
+    keys = [k for k, v in groups.items() if len(v) >= 3]
+    rng.shuffle(keys)
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for k in keys:
+        items = groups[k]
+        for _ in range(3 * len(items)):
+            if len(out) >= max_pairs:
+                break
+            i, j = rng.sample(range(len(items)), 2)
+            (q1, a1), (q2, a2) = items[i], items[j]
+            if q1[:2] == q2[:2] or a1 == a2:
+                continue
+            if (q1, a2) in seen:               # 同一问句不重复配同一个负例
+                continue
+            if not (min_ratio <= len(a1) / len(a2) <= max_ratio):
+                continue
+            if _dice(_bigrams(a1), _bigrams(a2)) >= max_a_sim:
+                continue
+            seen.add((q1, a2))
+            out.append({"q": q1, "pos": a1, "neg": a2})
+        if len(out) >= max_pairs:
+            break
+    return out
+
+
+def _rank_row(head: list[int], ans: list[int], ctx: int) -> dict | None:
+    """`<bos><u>Q<a>A<eos>` 一行；lm 只标答案与收尾（与对话样本同口径）。"""
+    ids = [*head, *ans, EOS]
+    if len(ids) - 1 > ctx:
+        return None
+    lm = [0.0] * len(head) + [1.0] * (len(ids) - len(head))
+    return {"x": np.asarray(ids[:-1], dtype=np.int32),
+            "y": np.asarray(ids[1:], dtype=np.int32),
+            "lm": np.asarray(lm[1:], dtype=np.float32)}
+
+
+def build_rank_samples(vocab: Vocab, ctx: int = 192,
+                       max_pairs: int = 40000,
+                       path: str | None = None,
+                       max_dialogues: int = 0
+                       ) -> list[tuple[dict, dict]]:
+    """(正例, 负例) 两行样本：同一问句、不同答案，供答案级排序损失用。"""
+    triples = mine_rank_pairs(load_qa_pairs(path, max_dialogues=max_dialogues),
+                              max_pairs=max_pairs)
+    flat = [t for it in triples for t in (it["q"], it["pos"], it["neg"])]
+    enc = vocab.encode_batch(flat)
+    out: list[tuple[dict, dict]] = []
+    for n, _it in enumerate(triples):
+        head = [BOS, U, *enc[3 * n], A]
+        pos = _rank_row(head, enc[3 * n + 1], ctx)
+        neg = _rank_row(head, enc[3 * n + 2], ctx)
+        if pos is not None and neg is not None:
+            out.append((pos, neg))
+    return out
+
+
 def answer_align(src: str, tgt: str,
                  min_block: int = 3) -> list[tuple[int, int, int]]:
     """真实答案对齐：返回 [(src_i, tgt_j, size)]，只保留 ≥min_block 的连续块。
@@ -1103,3 +1192,56 @@ def load_intents(vocab: Vocab,
                 labels.append(label)
             rows.append((vocab.encode(text), label))
     return [{"ids": ids, "label": labels.index(label)} for ids, label in rows], labels
+
+
+# ---- 意图标注（§38）：只按问句表面形式分 7 类，规则可复现，不用外部模型 ----
+INTENT_RULES = (
+    ("寒暄", ("你好", "您好", "谢谢", "再见", "晚安", "早安", "辛苦了", "在吗",
+              "哈哈")),
+    ("原因", ("为什么", "为何", "什么原因", "怎么会", "咋回事")),
+    ("方法", ("怎么", "如何", "怎样", "咋办", "办法", "步骤")),
+    ("是否", ("吗", "呢", "是否", "是不是", "能不能", "可不可以", "有没有",
+              "会不会", "要不要", "行不行")),
+    ("请求", ("帮我", "请帮", "推荐", "翻译", "写一篇", "生成", "给我",
+              "介绍一下", "讲讲", "列个", "列一下")),
+    ("事实", ("什么", "哪", "谁", "多少", "几", "何时", "什么时候", "多大",
+              "多久", "多远", "定义", "是指", "意思")),
+)
+INTENT_OTHER = "其他"
+
+
+def label_intent(q: str) -> str:
+    """规则意图：按关键词优先序取第一个命中的类别，全不中记「其他」。"""
+    q = q.strip()
+    for name, words in INTENT_RULES:
+        if any(w in q for w in words):
+            return name
+    return INTENT_OTHER
+
+
+def build_intent_rows(vocab: Vocab, path: str | None = None,
+                      max_pairs: int = 20000
+                      ) -> tuple[list[dict], list[str]]:
+    """真实问题 + 规则标签 → 意图头样本（`data/intent.jsonl` 缺失时的替代）。
+
+    `ids` 是 `<bos><u>问题`：与推理时"读完问题、还没开口"的位置一致，
+    意图头读的 h_T 就落在问题的最后一个 token 上。
+    """
+    seen: set[str] = set()
+    rows: list[tuple[str, str]] = []
+    labels: list[str] = []
+    for q, _ in load_qa_pairs(path, max_dialogues=MYQA_MAX):
+        q = q.strip()
+        if not q or q in seen:
+            continue
+        seen.add(q)
+        lab = label_intent(q)
+        if lab not in labels:
+            labels.append(lab)
+        rows.append((q, lab))
+        if len(rows) >= max_pairs:
+            break
+    enc = vocab.encode_batch([q for q, _ in rows])
+    out = [{"ids": [BOS, U, *ids], "label": labels.index(lab)}
+           for ids, (_, lab) in zip(enc, rows)]
+    return out, labels

@@ -188,14 +188,14 @@ class CopyHead(nn.Module):
 
 
 class IntentHead(nn.Module):
-    """意图/语用: u = softmax(W_u·h'_T)"""
+    """意图/语用: u_t = softmax(W_u·h'_t)，训练时只取问题末位（见 brain.intent_loss）。"""
 
     def __init__(self, d: int, n_intent: int):
         super().__init__()
         self.fc = nn.Linear(d, n_intent)
 
     def forward(self, h: torch.Tensor) -> torch.Tensor:
-        return self.fc(h[:, -1])
+        return self.fc(h)
 
 
 class PolicyHead(nn.Module):

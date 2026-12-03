@@ -17,7 +17,7 @@ import torch
 from .. import corpus as C
 from ..vocab import UNK, U, Vocab
 from .brain import (BrainNet, Config, conf_loss, intent_loss, lm_loss,
-                    load_state_compat, role_loss)
+                    load_state_compat, rank_loss, role_loss)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ART = (os.environ.get("BLM_ARTIFACTS") or os.environ.get("E7_ARTIFACTS")
@@ -331,14 +331,34 @@ def _dialogue_batch(samples: list[dict], ctx: int, bs: int,
 
 
 def _intent_batch(rows: list[dict], ctx: int, bs: int):
+    """右填充成批；`pos` 是每行问题末位的下标（意图头只读那一列）。
+
+    不能直接用 h[:, -1]：短问题右填充后末位是 `<pad>`，读到的不是问题末尾。
+    """
     pick = random.choices(rows, k=bs)
     T = min(ctx, max(len(r["ids"]) for r in pick))
     x = np.zeros((len(pick), T), dtype=np.int64)
+    pos = np.zeros(len(pick), dtype=np.int64)
     for i, r in enumerate(pick):
         ids = r["ids"][:T]
         x[i, :len(ids)] = ids
+        pos[i] = len(ids) - 1
     y = torch.tensor([r["label"] for r in pick], dtype=torch.long)
-    return torch.from_numpy(x), y
+    return torch.from_numpy(x), y, torch.from_numpy(pos)
+
+
+def _rank_batch(pairs: list[tuple[dict, dict]], ctx: int, bs: int):
+    """取样 bs 组 (正, 负)，拼成 2bs 行：前一半正例、后一半负例。"""
+    pick = random.sample(range(len(pairs)), k=min(bs, len(pairs)))
+    rows = [r for j in pick for r in pairs[j]]
+    T = min(ctx, max(len(r["x"]) for r in rows))
+    x = np.zeros((len(rows), T), dtype=np.int64)
+    y = np.zeros((len(rows), T), dtype=np.int64)
+    m = np.zeros((len(rows), T), dtype=np.float32)
+    for i, r in enumerate(rows):
+        k = min(T, len(r["x"]))
+        x[i, :k], y[i, :k], m[i, :k] = r["x"][:k], r["y"][:k], r["lm"][:k]
+    return torch.from_numpy(x), torch.from_numpy(y), torch.from_numpy(m)
 
 
 def _step_loss(model: BrainNet, x, y, lm, role,
@@ -398,7 +418,9 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
           memory: bool = False, reconstruct: bool = False,
           shape: dict | None = None, corpus_ratio: float = 0.5,
           epochs: float = 0.0, stream: str | None = None,
-          prefix_drop: float = 0.0, fact_weight: float = 0.0) -> None:
+          prefix_drop: float = 0.0, fact_weight: float = 0.0,
+          rank_weight: float = 0.0, rank_pairs: int = 40000,
+          intent_weight: float = 0.3) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
@@ -429,6 +451,14 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     if len(plain):
         _check_samples(p["dialogues"], vocab)
     intents, labels = C.load_intents(vocab)
+    if not intents and intent_weight > 0:
+        intents, labels = C.build_intent_rows(vocab)
+        if intents:
+            hist = collections.Counter(r["label"] for r in intents)
+            print(f"[intent] 规则标注 {len(intents)} 条 / {len(labels)} 类 "
+                  + " ".join(f"{labels[k]}={v}" for k, v in sorted(hist.items())),
+                  flush=True)
+    ranks: list[tuple[dict, dict]] = []
     tw = None
     if fact_weight > 0 and need_dlg:
         tw = _fact_weights(samples, len(vocab), fact_weight)
@@ -437,6 +467,14 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
               flush=True)
 
     cfg = _cfg(vocab, small, len(labels), big, shape)
+    if rank_weight > 0 and stage == "joint":
+        ranks = C.build_rank_samples(vocab, ctx=cfg.ctx,
+                                     max_pairs=rank_pairs)
+        print(f"[rank] 真实负例 {len(ranks)} 组（同模板不同实体，λ={rank_weight:g}）",
+              flush=True)
+        if len(ranks) < bs:
+            print("[rank] 可用负例不足一个批，本次不启用排序损失", flush=True)
+            rank_weight = 0.0
     if memory and cfg.ctx < 192:
         raise ValueError("检索记忆样本按 ctx=192 构建，--memory 不能配 --small")
     if reconstruct and cfg.ctx < 192:
@@ -460,17 +498,39 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
     start = 0
     if ck is not None:
-        missing = load_state_compat(model, ck["state"])
+        # 只有意图头允许尺寸变化（类别数随数据变，6→7 类），其余参数必须严格匹配：
+        # 静默重初始化会把"忘了 --big"变成"从头训一个残模型"。
+        st = ck["state"]
+        now = model.state_dict()
+        diff = [k for k, v in st.items() if k in now and now[k].shape != v.shape]
+        hard = [k for k in diff if not k.startswith("intent.")]
+        if hard:
+            raise RuntimeError(
+                f"ckpt 与当前结构不匹配（{len(hard)} 个参数尺寸不同，如 {hard[0]} "
+                f"{tuple(st[hard[0]].shape)} → {tuple(now[hard[0]].shape)}）："
+                f"检查 --big / --d / --n-layer / --n-head")
+        for k in diff:
+            print(f"[resume] 意图头尺寸变化，重新初始化 {k} "
+                  f"{tuple(st[k].shape)} → {tuple(now[k].shape)}")
+            st.pop(k)
+        missing = load_state_compat(model, st)
         if missing:
             print(f"[resume] 新参数按初始化值加载: {missing}")
         if "opt" in ck:
             try:
-                opt.load_state_dict(ck["opt"])
-                for st in opt.state.values():
-                    for k2, v2 in st.items():
+                og = ck["opt"]
+                if diff:               # 尺寸变了的参数：优化器状态也作废，其余照常续
+                    idx = {id(p): i for i, p in enumerate(model.parameters())}
+                    gone = {idx[id(param)] for param in
+                            (model.get_parameter(k) for k in diff)}
+                    og["state"] = {k2: v2 for k2, v2 in og["state"].items()
+                                   if k2 not in gone}
+                opt.load_state_dict(og)
+                for stt in opt.state.values():
+                    for k2, v2 in stt.items():
                         if torch.is_tensor(v2):
-                            st[k2] = v2.to(device)
-            except ValueError as e:
+                            stt[k2] = v2.to(device)
+            except (ValueError, RuntimeError) as e:
                 # 新增参数（如 copy_head）后参数组对不上：只能重新累积动量
                 print(f"[resume] 优化器状态不兼容，重新开始累积: {e}")
         # ckpt 里存着旧的 lr，续训时以命令行为准（否则 --lr 形同虚设）
@@ -483,7 +543,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
     print(f"[train] stage={stage} steps={steps} bs={bs} lr={lr} "
           f"d={cfg.d} L={cfg.n_layer} ctx={cfg.ctx} params={n_params/1e6:.2f}M "
           f"位置={'rope' if cfg.rope else 'abs'} "
-          f"事实加权={fact_weight:g} "
+          f"事实加权={fact_weight:g} 排序={rank_weight:g} 意图={intent_weight:g} "
           f"device={device.type}")
 
     model.train()
@@ -558,11 +618,17 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
             stats["lm_dlg"] = sd["lm"]
             stats["lm_corpus"] = sc["lm"]
             stats["bpc"] = stats["lm"] / 0.6931
+            if rank_weight > 0 and ranks:
+                xr, yr, mr = _rank_batch(ranks, cfg.ctx, max(2, bs // 2))
+                l_rank, rs = rank_loss(model(xr.to(device)), yr.to(device),
+                                       mr.to(device))
+                total = total + rank_weight * l_rank
+                stats.update({"rank": float(l_rank), **rs})
             if intents:
-                xi, yi = _intent_batch(intents, cfg.ctx, max(4, bs // 4))
-                oi = model(xi.to(device))
-                li, ai = intent_loss(oi, yi.to(device))
-                total = total + 0.3 * li
+                xi, yi, pi = _intent_batch(intents, cfg.ctx, max(4, bs // 4))
+                li, ai = intent_loss(model(xi.to(device)), yi.to(device),
+                                     pi.to(device))
+                total = total + intent_weight * li
                 stats.update({"intent": float(li), "intent_acc": ai})
 
         opt.zero_grad()

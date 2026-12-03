@@ -15,8 +15,8 @@ import torch
 
 from .. import corpus as C
 from ..vocab import A, BOS, EOS, U
-from .sample import (build_retrieval, ckpt_path, load_memory_pairs, load_model, reply,
-                     retrieval_prefix)
+from .sample import (RETRIEVAL_TEMP, build_retrieval, ckpt_path,
+                     load_memory_pairs, load_model, reply, retrieval_prefix)
 
 PROMPTS = [
     "你是谁",
@@ -227,9 +227,10 @@ def pairs_run(pairs_path: str, n: int = 200, max_new: int = 60,
         prefix = retrieval_prefix(vocab, mem, q)[0] if mem is not None else []
         ids = [BOS, *prefix, *hist, U, *vocab.encode(q), A]
         ids = ids[C.tail_at_turn(ids, model.cfg.ctx):]
+        # 有检索命中时与 chat 同口径压温：答案已在上下文，不该被采样打散
         new, conf, cmin = reply(model, vocab, ids,
-                                max_new, temp, top_k, 0.9, rep_penalty,
-                                no_repeat)
+                                max_new, min(temp, RETRIEVAL_TEMP) if prefix else temp,
+                                top_k, 0.9, rep_penalty, no_repeat)
         out = vocab.decode(new).strip()
         g = _norm(_strip_boiler(gold))
         o = _norm(_strip_boiler(out))

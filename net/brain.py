@@ -199,9 +199,10 @@ def lm_loss(out: dict, y: torch.Tensor, mask: torch.Tensor,
 
 
 def load_state_compat(model: nn.Module, state: dict) -> list[str]:
-    """加载旧 ckpt：新增的 copy_head 参数保留初始化值，其余必须严格匹配。"""
+    """加载旧 ckpt：新增的 copy_head / 意图头参数保留初始化值，其余必须严格匹配。"""
     missing, unexpected = model.load_state_dict(state, strict=False)
-    bad = [k for k in missing if not k.startswith("copy_head.")]
+    bad = [k for k in missing
+           if not k.startswith(("copy_head.", "intent."))]
     if bad or unexpected:
         raise RuntimeError(f"ckpt 与模型不匹配: missing={bad} "
                            f"unexpected={unexpected}")
@@ -290,7 +291,32 @@ def conf_loss(out: dict, y: torch.Tensor, mask: torch.Tensor,
     }
 
 
-def intent_loss(out: dict, labels: torch.Tensor) -> tuple[torch.Tensor, float]:
-    l = F.cross_entropy(out["intent"], labels)
-    acc = float((out["intent"].argmax(-1) == labels).float().mean())
+def intent_loss(out: dict, labels: torch.Tensor,
+                pos: torch.Tensor | None = None) -> tuple[torch.Tensor, float]:
+    """意图 CE。`pos` 给每行"问题最后一个 token"的下标（批内右填充时必须给）。"""
+    logits = out["intent"]
+    if pos is None:
+        logits = logits[:, -1]
+    else:
+        logits = logits[torch.arange(logits.size(0), device=logits.device), pos]
+    l = F.cross_entropy(logits, labels)
+    acc = float((logits.argmax(-1) == labels).float().mean())
     return l, acc
+
+
+def rank_loss(out: dict, y: torch.Tensor, mask: torch.Tensor) -> tuple:
+    """答案级排序：s(Q,A)=答案 token 的平均对数似然，正例应高于同题负例。
+
+    批次约定：前一半是正例、后一半是负例（`train._rank_batch` 按对拼行）。
+    与逐 token CE 的分工：CE 只要求"正确字概率高"，对"同样通顺但事实错的整句"
+    没有约束；这一项把 s(Q,A+) − s(Q,A-) 拉开，逼模型从问题里取信息（问的是
+    哪个实体/哪种意图），而不是只按语言先验续写。
+    """
+    logp = F.log_softmax(out["logits"], dim=-1).gather(
+        -1, y.unsqueeze(-1)).squeeze(-1)
+    s = (logp * mask).sum(-1) / mask.sum(-1).clamp(min=1.0)
+    n = s.numel() // 2
+    sp, sn = s[:n], s[n:]
+    loss = -F.logsigmoid(sp - sn).mean()
+    return loss, {"rank_win": float((sp > sn).float().mean()),
+                  "rank_margin": float((sp - sn).mean())}

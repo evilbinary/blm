@@ -15,6 +15,9 @@ from .retrieval import RetrievalMemory
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ART = (os.environ.get("BLM_ARTIFACTS") or os.environ.get("E7_ARTIFACTS")
        or os.path.join(HERE, "artifacts"))
+# 检索命中时的采样温度上限：上下文里已经给出标准答案，温度越高越容易回到
+# "省份先验"这类训练分布（实测 temp 0.5 仍会输出"济东省"）。
+RETRIEVAL_TEMP = 0.2
 
 
 def load_memory_pairs() -> list[tuple[str, str]]:
@@ -306,11 +309,15 @@ def chat(temp: float = 0.8, max_new: int = 80, ckpt: str | None = None,
             history = [BOS]                   # 默认单轮：训练样本 99.8% 是单轮
         history += [U, *vocab.encode(line), A]
         hit = mem is not None and bool(ret)
+        # 检索命中 = 标准答案已在上下文：压温度让分布跟着上下文走，而不是采样到先验
+        t_use = min(temp, RETRIEVAL_TEMP) if hit else temp
+        if hit and t_use != temp:
+            print(f"    (检索命中→压温 {temp:g}→{t_use:g})")
         need_check = refuse > 0 and not hit    # 有检索命中时答案是抄来的，不该拒答
         if not need_check:
             print("它: ", end="", flush=True)
         new, conf, cmin, t_first, dt = _gen_once(
-            model, vocab, history, max_new, temp, top_k, top_p,
+            model, vocab, history, max_new, t_use, top_k, top_p,
             rep_penalty, no_repeat, stream=not need_check,
             repeat_stop=repeat_stop,
             no_repeat_scope="gen" if mem is not None else "all")
