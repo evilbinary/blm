@@ -24,7 +24,7 @@ def _env(name: str, default: str) -> str:
 CORPUS_SRC = _env("CORPUS", r"blm\data\pretrain_t2t_mini.jsonl")
 # 纯文本语料的扩展名（按空行切段，而不是按 JSON 行）
 PLAIN_EXT = (".txt", ".text", ".md")
-DIALOGUE_SRC = _env("DIALOGUE", r"e:\workspace\yac\app\llm\chat_data.jsonl")
+DIALOGUE_SRC = _env("DIALOGUE", r"blm\yuki_ruozhiba_1.5k.jsonl")
 HERE = os.path.dirname(os.path.abspath(__file__))
 LCCC_DIR = os.path.join(HERE, "data", "lccc")
 # train 放最前：load_lccc 命中 max_dialogues 就提前返回，先取 train 才不会只拿到
