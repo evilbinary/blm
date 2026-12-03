@@ -12,3 +12,5 @@ artifacts_big
 artifacts_mm/
 artifacts_mini
 artifacts_drop
+artifacts_mix/
+artifacts_*
