@@ -1335,13 +1335,10 @@ correct = (correct_gen | correct_copy).float()
 | 开关                | 位置     | 作用                                 |
 | ----------------- | ------ | ---------------------------------- |
 | `--multi-turn`    | `chat` | 保留历史做多轮；默认单轮（每轮 `history=[BOS]`）   |
-| `--with-lccc [N]` | `prep` | 并入 LCCC 对话（默认 20000）               |
-| `--with-slim-lccc [N]` | `prep` | 并入 Slim-LCCC-zh（默认 10000，过滤后 8224 段，见 §34） |
-| `--with-naturalconv [N]` | `prep` | 并入 NaturalConv（默认 20000，过滤后 11326 段，见 §34） |
-| `--lccc-min-utt`  | `prep` | 最少发言段数；**2 段=一问一答（仍是单轮）**，≥3 才是真多轮 |
+| `--add-dialogue NAME[:N][:k=v]` | `prep` | 并入额外多轮源，可重复；名字注册在 `corpus.DIALOGUE_SOURCES`（`lccc` / `slim_lccc` / `naturalconv`），N 省略用源默认上限，`k=v` 覆盖该源过滤参数（如 `lccc:20000:min_utt=3`） |
 
 现状：`my.jsonl` 27.4 万条里 99.99% 是单轮，且 `corpus.py` 不读 `history` 字段；
-LCCC 才是真多轮（采样 100% 为 ≥2 段）。本地 ctx=192 下 `--lccc-min-utt 3` 只有 10.9%
+LCCC 才是真多轮（采样 100% 为 ≥2 段）。本地 ctx=192 下 `min_utt=3` 只有 10.9%
 样本保住多轮结构（长对话被 `a[-ctx:]` 截断），ctx=512 会明显好转。
 
 `chat` 默认单轮的原因：模型训练样本 99.8% 单轮，多轮输入属分布外，实测第一轮跑偏会污染
@@ -1351,7 +1348,7 @@ LCCC 才是真多轮（采样 100% 为 ≥2 段）。本地 ctx=192 下 `--lccc-
 
 假设：既然多轮样本占比是 0，把它们加进去就能学会多轮。
 
-做法：`prep --dialogues-only --with-lccc 20000 --lccc-min-utt 3` 重建缓存
+做法：`prep --dialogues-only --add-dialogue lccc:20000:min_utt=3` 重建缓存
 （`dialogues=59497`，多轮 **3730 = 6.3%**），再 `train --stage joint --memory --resume --steps 2000 --lr 5e-5`。
 
 判据（跑前定好）：同一 24 条探针，前置 1 轮 / 3 轮无关历史后的 dice 应达 0.15 / 0.13。
@@ -1376,8 +1373,8 @@ LCCC 才是真多轮（采样 100% 为 ≥2 段）。本地 ctx=192 下 `--lccc-
    "多轮 → 说短套话"，而不是"多轮 → 正确回答"。
 
 处置：ckpt 回退到 `ckpt_base21800.pt`，`dialogues.pt` 重建为纯单轮（多轮=0）。
-代码侧的 `--with-lccc` / `--lccc-min-utt` 与 `prep --dialogues-only` 忽略 LCCC 的 bug 修复
-保留（默认关，不影响现状）。
+代码侧的 `--add-dialogue` 与 `prep --dialogues-only` 忽略 LCCC 的 bug 修复
+保留（默认不并任何额外源，不影响现状）。
 
 结论：**多轮不是"掺一点数据"能解决的**，它与"复述/检索"不同——后者有明确机制可修，
 多轮要求目标分布本身换成多轮。在 5.9 万条单轮对话为主的语料下，正确做法是
@@ -1721,9 +1718,9 @@ bs8 / lr2e-5 / corpus-ratio0.25，只差 `--prefix-drop 0.15`。
 
 | 文件 | 改动 |
 |---|---|
-| `corpus.py` | 新增 `load_slim_lccc` / `load_naturalconv` / `load_extra_dialogues`；`build_dialogues` 新增 `slim_lccc_max` / `naturalconv_max`，与 `lccc_max` 一起走 `itertools.chain` |
-| `net/train.py` | `prep` 与 `_build_dialogues` 透传这两个上限；建词表时并入同一份 extra |
-| `run.py` | `prep --with-slim-lccc [N]`（默认 10000）、`--with-naturalconv [N]`（默认 20000） |
+| `corpus.py` | 新增加载器 `load_slim_lccc` / `load_naturalconv`；新增注册表 `DIALOGUE_SOURCES`（名字 → loader / 默认上限 / 默认过滤参数）与 `parse_sources` / `load_extra_dialogues`；`build_dialogues` 用单一的 `extra` 规格列表取代原来「一个源一个参数」的 `lccc_max` / `slim_lccc_max` / `naturalconv_max`，与主对话源一起走 `itertools.chain` |
+| `net/train.py` | `prep` 与 `_build_dialogues` 只透传 `extra` 列表；建词表时并入同一份 extra |
+| `run.py` | `prep --add-dialogue NAME[:N][:k=v]`（可重复）取代 `--with-lccc` / `--with-slim-lccc` / `--with-naturalconv` / `--lccc-min-utt` 四个专用开关；新增数据源只改注册表一行 |
 
 打包格式与 `my.jsonl` **完全一致**（`<bos><u>…<a>…<eos>`），不新增特殊 token、
 不改损失、不改模型；两份数据只是多了两个 `itertools.chain` 的来源。
@@ -1763,6 +1760,6 @@ bs8 / lr2e-5 / corpus-ratio0.25，只差 `--prefix-drop 0.15`。
 重建缓存的命令（`--ctx` 必须与训练一致）：
 
 ```bash
-python -m blm.run prep --dialogues-only --ctx 192 --with-lccc 20000 \
-    --with-slim-lccc --with-naturalconv --max-dialogues 50000
+python -m blm.run prep --dialogues-only --ctx 192 --add-dialogue lccc:20000 \
+    --add-dialogue slim_lccc --add-dialogue naturalconv --max-dialogues 50000
 ```

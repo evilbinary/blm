@@ -131,14 +131,10 @@ def _check_samples(path: str, vocab) -> None:
 
 
 def _build_dialogues(vocab, ctx: int, path: str, max_dialogues: int,
-                     lccc_max: int, lccc_min_utt: int,
-                     slim_lccc_max: int = 0, naturalconv_max: int = 0) -> dict:
+                     extra) -> dict:
     """建对话缓存：一律分片落盘（全量 SFT 的样本列表放不进内存）。"""
     meta = C.build_dialogues(vocab, ctx=ctx, max_dialogues=max_dialogues,
-                             lccc_max=lccc_max, lccc_min_utt=lccc_min_utt,
-                             slim_lccc_max=slim_lccc_max,
-                             naturalconv_max=naturalconv_max,
-                             shard_dir=_shard_dir(path))
+                             extra=extra, shard_dir=_shard_dir(path))
     _save_samples(meta, path, vocab, ctx)
     return meta
 
@@ -147,9 +143,8 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
          dialogues_only: bool = False, corpus_only: bool = False,
          memory: bool = False, reconstruct: bool = False,
          bpe: int = 0, ctx: int = 192, max_dialogues: int = C.MYQA_MAX,
-         bpe_chars: int = 50_000_000, lccc_max: int = 0,
-         lccc_min_utt: int = 2, skip_corpus: bool = False,
-         slim_lccc_max: int = 0, naturalconv_max: int = 0) -> None:
+         bpe_chars: int = 50_000_000, skip_corpus: bool = False,
+         extra=None) -> None:
     os.makedirs(ART, exist_ok=True)
     p = _paths()
     if dialogues_only:
@@ -172,8 +167,7 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
                   f"(vocab kept {len(vocab)}, ctx={ctx})")
             return
         meta = _build_dialogues(vocab, ctx, p["dialogues"], max_dialogues,
-                                lccc_max, lccc_min_utt,
-                                slim_lccc_max, naturalconv_max)
+                                extra)
         print(f"[prep] dialogues={meta['n']} 分片={len(meta['sizes'])} "
               f"max_len={meta['max_len']} "
               f"(vocab kept {len(vocab)}, ctx={ctx})")
@@ -209,10 +203,9 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
                 break
         print(f"[prep] 读对话 {C.MYQA_SRC}", flush=True)
         convs = C.load_conversations()
-        extra = C.load_extra_dialogues(lccc_max, lccc_min_utt,
-                                       slim_lccc_max, naturalconv_max)
-        if extra:
-            convs = convs + extra
+        extras = C.load_extra_dialogues(extra)
+        if extras:
+            convs = convs + extras
         texts.extend(content for turns in convs for _, content in turns)
         print(f"[prep] 建词表（{len(texts)} 段，{seen} chars）", flush=True)
         vocab = Vocab.build(texts, min_freq=min_freq)
@@ -226,8 +219,7 @@ def prep(max_chars: int = 2_000_000, min_freq: int = 2,
     else:
         arr = C.build_corpus(vocab, max_chars=max_chars, out=p["corpus"])
     meta = _build_dialogues(vocab, ctx, p["dialogues"], max_dialogues,
-                            lccc_max, lccc_min_utt,
-                            slim_lccc_max, naturalconv_max)
+                            extra)
     corp = arr if isinstance(arr, str) else f"{arr} tokens"
     print(f"[prep] vocab={len(vocab)} corpus={corp} "
           f"dialogues={meta['n']} 分片={len(meta['sizes'])} ctx<={ctx}")

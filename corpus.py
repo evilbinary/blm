@@ -468,23 +468,41 @@ def load_naturalconv(path: str | None = None,
     return out
 
 
-def load_extra_dialogues(lccc_max: int = 0, lccc_min_utt: int = LCCC_MIN_UTT,
-                         slim_lccc_max: int = 0,
-                         naturalconv_max: int = 0
-                         ) -> list[list[tuple[str, str]]]:
-    """把各「额外多轮源」并成一个列表，0 = 不并入。"""
+# 额外多轮源注册表：一句话加数据只要在这里加一行（loader、默认上限、该源默认过滤参数），
+# CLI / prep / build_dialogues 都不用改。规格写法 `NAME[:N][:k=v,k=v]`。
+DIALOGUE_SOURCES = {
+    "lccc": (load_lccc, LCCC_MAX, {"min_utt": LCCC_MIN_UTT}),
+    "slim_lccc": (load_slim_lccc, SLIM_LCCC_MAX, {}),
+    "naturalconv": (load_naturalconv, NATURALCONV_MAX, {}),
+}
+
+
+def parse_sources(specs) -> list[tuple[str, int, dict]]:
+    """`NAME[:N][:k=v,k=v]` -> [(name, limit, kwargs)]；N 省略时用源默认上限。"""
+    out: list[tuple[str, int, dict]] = []
+    for spec in specs or []:
+        name, _, rest = str(spec).partition(":")
+        if name not in DIALOGUE_SOURCES:
+            raise SystemExit(f"未知对话源 {name!r}，可选：{', '.join(DIALOGUE_SOURCES)}")
+        limit, kwargs = 0, {}
+        for part in (p for p in rest.split(":") if p):
+            for kv in part.split(","):
+                if "=" in kv:
+                    k, v = kv.split("=", 1)
+                    kwargs[k.strip()] = int(v)
+                else:
+                    limit = int(kv)
+        out.append((name, limit, kwargs))
+    return out
+
+
+def load_extra_dialogues(specs=None) -> list[list[tuple[str, str]]]:
+    """按 `parse_sources` 的规格加载额外多轮源；空规格 = 什么都不并。"""
     out: list[list[tuple[str, str]]] = []
-    if lccc_max:
-        extra = load_lccc(max_dialogues=lccc_max, min_utt=lccc_min_utt)
-        print(f"[dialogues] 并入 LCCC 多轮 {len(extra)} 段", flush=True)
-        out.extend(extra)
-    if slim_lccc_max:
-        extra = load_slim_lccc(max_dialogues=slim_lccc_max)
-        print(f"[dialogues] 并入 Slim-LCCC {len(extra)} 段", flush=True)
-        out.extend(extra)
-    if naturalconv_max:
-        extra = load_naturalconv(max_dialogues=naturalconv_max)
-        print(f"[dialogues] 并入 NaturalConv {len(extra)} 段", flush=True)
+    for name, limit, kwargs in parse_sources(specs):
+        loader, default_limit, src_kw = DIALOGUE_SOURCES[name]
+        extra = loader(max_dialogues=limit or default_limit, **{**src_kw, **kwargs})
+        print(f"[dialogues] 并入 {name} {len(extra)} 段", flush=True)
         out.extend(extra)
     return out
 
@@ -692,8 +710,7 @@ class StreamCorpus:
 def build_dialogues(vocab: Vocab, ctx: int,
                     path: str | None = None,
                     max_dialogues: int = MYQA_MAX,
-                    lccc_max: int = 0, lccc_min_utt: int = 2,
-                    slim_lccc_max: int = 0, naturalconv_max: int = 0,
+                    extra=None,
                     shard_dir: str | None = None,
                     shard_size: int = 50000):
     """每段对话 -> x / y / lm_mask / role，已按 ctx 截断。
@@ -701,8 +718,8 @@ def build_dialogues(vocab: Vocab, ctx: int,
     role: 0=用户, 1=助手, 2=收尾(EOS), -100=不计（<bos>）。
     lm_mask: 1=要预测的部分（助手内容 + 收尾），与 role 解耦——
              收尾既要计入 LM（学会停句），又是独立角色类别。
-    `*_max>0` 时并入对应的额外多轮源（LCCC / Slim-LCCC / NaturalConv），
-    见 `load_extra_dialogues`。
+    `extra` 是额外多轮源的规格列表（`NAME[:N][:k=v]`，见 `DIALOGUE_SOURCES`），
+    与主对话源拼接后一起打包。
 
     `shard_dir` 给定时**流式落盘**：每 `shard_size` 条存一个 .pt 分片，
     返回 meta dict（含 n / sizes / max_len），内存只跟分片大小成正比。
@@ -769,10 +786,9 @@ def build_dialogues(vocab: Vocab, ctx: int,
                 _save_shard()
 
     it = iter_conversations(path, max_dialogues=max_dialogues)
-    extra = load_extra_dialogues(lccc_max, lccc_min_utt,
-                                 slim_lccc_max, naturalconv_max)
-    if extra:
-        it = itertools.chain(extra, it)
+    extras = load_extra_dialogues(extra)
+    if extras:
+        it = itertools.chain(extras, it)
     buf: list = []
     for turns in it:
         buf.append(turns)

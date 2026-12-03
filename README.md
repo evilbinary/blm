@@ -102,14 +102,23 @@ Python ≥ 3.10，CPU 可跑（慢），GPU 自动使用。
 格式，直接把这类文件指给 `BLM_MYQA` / `BLM_CORPUS` 即可，语料取全部轮次、问答取
 相邻的 user→assistant 轮：
 
-多轮对话另有两个可选源（不入库，出处/许可见 `docs/data_sources.md` §3.8 §3.9）：
+多轮对话可另并额外数据源（不入库，出处/许可见 `docs/data_sources.md`），用可重复的
+`--add-dialogue NAME[:N][:k=v]` 指定（N=条数上限，省略用源默认；`k=v` 覆盖该源的过滤参数）：
 
-| 文件 | 说明 |
-|---|---|
-| `data/slim_lccc/LCCC_sharegpt_10K.jsonl` | Slim-LCCC-zh（Apache-2.0），1 万段 / 3.8 轮；`prep --with-slim-lccc` |
-| `data/naturalconv/dialog_release.json` | NaturalConv（腾讯 AI Lab），1.99 万段 / 20 句，无角色标签；`prep --with-naturalconv` |
+| 名字 | 文件 | 说明 |
+|---|---|---|
+| `lccc` | `data/lccc/lccc_base_*.jsonl.gz` | LCCC base（MIT）；`min_utt` 控制是否只要真多轮 |
+| `slim_lccc` | `data/slim_lccc/LCCC_sharegpt_10K.jsonl` | Slim-LCCC-zh（Apache-2.0），1 万段 / 3.8 轮 |
+| `naturalconv` | `data/naturalconv/dialog_release.json` | NaturalConv（腾讯 AI Lab），1.99 万段，无角色标签 |
 
-路径可用 `BLM_SLIM_LCCC` / `BLM_NATURALCONV` 覆盖。
+```bash
+python -m blm.run prep --dialogues-only \
+    --add-dialogue lccc:20000:min_utt=3 --add-dialogue slim_lccc --add-dialogue naturalconv
+```
+
+新增数据源只需在 `corpus.DIALOGUE_SOURCES` 注册一行（loader + 默认上限 + 默认参数），
+CLI 与 `prep`/`build_dialogues` 都不用改。后两份的路径可用 `BLM_SLIM_LCCC` /
+`BLM_NATURALCONV` 覆盖。
 
 换机器不用改代码，直接给环境变量：
 
@@ -367,7 +376,7 @@ nohup python -m blm.run train --stage joint --memory \
 
 ```bash
 # 重建对话缓存（只动用对话，不碰语料/词表）
-python -m blm.run prep --dialogues-only --with-lccc 20000 --lccc-min-utt 4
+python -m blm.run prep --dialogues-only --add-dialogue lccc:20000:min_utt=4
 
 # 之后正常续训
 python -m blm.run train --stage joint --resume --steps 4000 --lr 5e-5
@@ -376,7 +385,7 @@ python -m blm.run chat --multi-turn          # 多轮对话
 
 ```
 
-`--lccc-min-utt 4` 是关键：LCCC 里 2 段的单轮有 364 万条，`min-utt 2/3` 会把它们
+`min_utt=4` 是关键：LCCC 里 2 段的单轮有 364 万条，`min_utt 2/3` 会把它们
 全拉进来（和 `my.jsonl` 同质），只有 `4` 才是「≥2 轮」的真多轮（约 93.6 万条）。
 另外多轮训练**不要**带 `--memory`，理由见 `ARCHITECTURE.md` §31。
 
@@ -480,7 +489,7 @@ python -m blm.run eval --greedy
 ### 远端 RoPE + ctx512（多轮前置条件）
 
 ```bash
-python -m blm.run prep  --with-lccc 20000 --lccc-min-utt 3 --ctx 512 --bpe 32000
+python -m blm.run prep  --add-dialogue lccc:20000:min_utt=3 --ctx 512 --bpe 32000
 python -m blm.run train --stage lm    --steps 20000 --bs 16 --lr 3e-4 --ctx 512
 python -m blm.run train --stage joint --steps 8000  --bs 16 --lr 1e-4 --ctx 512 --resume --memory
 ```
