@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from .. import corpus as C
-from ..vocab import U, Vocab
+from ..vocab import UNK, U, Vocab
 from .brain import (BrainNet, Config, conf_loss, intent_loss, lm_loss,
                     load_state_compat, role_loss)
 
@@ -277,7 +277,8 @@ class _EpochSampler:
 
 
 def _dialogue_batch(samples: list[dict], ctx: int, bs: int,
-                    align: bool = False, pick: list[int] | None = None):
+                    align: bool = False, pick: list[int] | None = None,
+                    drop: float = 0.0):
     if pick is None:
         pick = random.choices(samples, k=bs)
     else:
@@ -298,6 +299,12 @@ def _dialogue_batch(samples: list[dict], ctx: int, bs: int,
         if align:
             al[i, :k] = s["align"][:k]
             gg[i, :k] = s["gt_gate"][:k]
+    if drop > 0:
+        # 答案区「打洞」：只挖 lm=1（目标是助手 token）且非特殊符号的位置。
+        # 目的是让局部前缀不可靠——此时降低损失的唯一路径是回看问题，
+        # 从而强制问题信息作用到答案的每个位置，而不是只在开头用一次。
+        hole = (m > 0) & (x >= 6) & (np.random.rand(*x.shape) < drop)
+        x[hole] = UNK
     out = (torch.from_numpy(x), torch.from_numpy(y), torch.from_numpy(m),
            torch.from_numpy(r))
     if align:
@@ -370,7 +377,8 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
           save_every: int = 200, big: bool = False,
           memory: bool = False, reconstruct: bool = False,
           shape: dict | None = None, corpus_ratio: float = 0.5,
-          epochs: float = 0.0, stream: str | None = None) -> None:
+          epochs: float = 0.0, stream: str | None = None,
+          prefix_drop: float = 0.0) -> None:
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
@@ -477,7 +485,7 @@ def train(stage: str = "lm", steps: int = 300, bs: int = 16, lr: float = 3e-4,
         return scorp.batch(k) if scorp else _corpus_batch(arr, cfg.ctx, k)
 
     def _dlg(lst, sampler, k, align=False):
-        return _dialogue_batch(lst, cfg.ctx, k, align=align,
+        return _dialogue_batch(lst, cfg.ctx, k, align=align, drop=prefix_drop,
                                pick=sampler.next(k) if sampler else None)
 
     for i in range(1, steps + 1):

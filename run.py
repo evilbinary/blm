@@ -62,6 +62,9 @@ def main() -> None:
     pt.add_argument("--epochs", type=float, default=0.0,
                     help="joint 阶段按轮数跑：无放回打乱，每轮覆盖全部对话样本，"
                          "步数自动换算（优先于 --steps）")
+    pt.add_argument("--prefix-drop", type=float, default=0.0,
+                    help="答案前缀打洞率（如 0.15）：让答案局部前缀不可靠，"
+                         "强制模型在每个位置回看问题")
     pt.add_argument("--stream", nargs="?", const="auto", default="auto",
                     metavar="JSONL",
                     help="在线语料（默认开，不读 corpus.npy）：不给路径时用 "
@@ -135,7 +138,7 @@ def main() -> None:
                       save_every=a.save_every, big=a.big, memory=a.memory,
                       reconstruct=a.reconstruct, shape=shape,
                       corpus_ratio=a.corpus_ratio, epochs=a.epochs,
-                      stream=a.stream)
+                      stream=a.stream, prefix_drop=a.prefix_drop)
     elif a.cmd == "chat":
         sample.chat(a.temp, a.max_new, a.ckpt, a.top_k, a.top_p,
                     a.rep_penalty, a.no_repeat, a.memory, a.multi_turn,
